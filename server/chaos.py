@@ -6,9 +6,9 @@ only sends card ids), so a battle's real damage can't be known here. The run's H
   - it starts at the entered run's HP (enter reply stage_info.player)
   - a battle changes it as the recorded battle did: its battle_end HP minus its init_curhp (a battle
     can also heal)
-  - any other replayed reply that matches the request exactly moves it as the recording moved
-    (e.g. an equipment reward that heals); a borrowed reply's HP belongs to another run and is
-    ignored
+  - any other replayed reply tied to the map spot (replay_server.STAGE_CONTEXT) that matches the
+    request exactly moves it as the recording moved (e.g. a reward that heals); other replies can
+    come from another recorded run and only show the run's HP
   - a rest (safety_spot/select with an ability whose effect is EFF_HP_HEAL_PCT_SAFETY) heals
     eff_value % of max HP, rounded down (recorded: 61 -> 127 of 333), up to max
 and every reply of the run shows it: the battle snapshot (player, battle_wt.char, init_curhp, the
@@ -57,17 +57,24 @@ class ChaosRun:
             return next((a["hp"] for a in reply.get("actions") or [] if isinstance(a, dict) and "hp" in a), None)
         return ChaosRun._player_info(reply).get("S_CURRENT_HP")
 
-    def apply(self, key: str, params: dict, reply: dict, state: dict, exact: bool = True):
+    def apply(self, key: str, params: dict, reply: dict, state: dict, exact: bool = True, same_run: bool = True):
+        """exact + same_run: the reply was recorded at this run's map spot for this request."""
         if key == "chaos/enter_embody_chaos_stage":
             state["chaos_hp"] = None
             state["chaos_rec"] = None
         recorded = self.recorded_hp(key, reply)
         prev_rec = state.get("chaos_rec")
-        if recorded is not None and (exact or key in ("battle/battle_start", "battle/battle_end")):
+        if recorded is not None and exact and same_run:
             state["chaos_rec"] = recorded   # a borrowed reply's numbers belong to another run
         info = self._player_info(reply)
-        if "S_HP" in info:
+        # max HP only from this run's own entry and battles: replies keyed by params alone (rewards,
+        # rest) can come from another recorded run with another team
+        if key == "chaos/enter_embody_chaos_stage" and "S_HP" in info:
             state["chaos_max"] = info["S_HP"]
+        if key == "battle/battle_start" and exact:
+            mx = (((reply.get("snapshot") or {}).get("cache") or {}).get("battle_init_wt") or {}).get("max_hp_init")
+            if mx:
+                state["chaos_max"] = mx
         if state.get("chaos_hp") is None:   # a new run, or a run continued after a server restart
             if "S_CURRENT_HP" in info:
                 state["chaos_hp"] = info["S_CURRENT_HP"]
@@ -97,18 +104,18 @@ class ChaosRun:
                 hp = max(1, min(top, hp + change))
                 ci["S_CURRENT_HP"] = hp
         elif key == "safety_spot/select" and params.get("ability_id") in self.heal_pct:
+            before = hp
             hp = min(top, hp + top * self.heal_pct[params["ability_id"]] // 100)
             for a in reply.get("actions") or []:
-                if isinstance(a, dict) and "hp" in a:
-                    a["hp"] = hp
-                    a["max_hp"] = top
-        elif exact and recorded is not None and prev_rec is not None and recorded != prev_rec:
+                if isinstance(a, dict) and "hp" in a:   # the client shows old_hp + value
+                    a.update(old_hp=before, hp=hp, max_hp=top, value=hp - before)
+        elif exact and same_run and recorded is not None and prev_rec is not None and recorded != prev_rec:
             hp = max(1, min(top, hp + recorded - prev_rec))   # e.g. a reward that heals
         state["chaos_hp"] = hp
-        self._show(reply, hp)
+        self._show(reply, hp, top)
 
     @classmethod
-    def _show(cls, node, hp):
+    def _show(cls, node, hp, top):
         """Every `player` record (not the 'without this item' copies kept by equipment) shows the run HP."""
         if isinstance(node, dict):
             for k, v in node.items():
@@ -118,7 +125,10 @@ class ChaosRun:
                     i = (v.get("status") or {}).get("info") or {}
                     if "S_CURRENT_HP" in i:
                         i["S_CURRENT_HP"] = hp
-                cls._show(v, hp)
+                        for m in ("S_HP", "S_HP_INIT", "S_HP_REGIST"):
+                            if m in i:
+                                i[m] = top
+                cls._show(v, hp, top)
         elif isinstance(node, list):
             for x in node:
-                cls._show(x, hp)
+                cls._show(x, hp, top)

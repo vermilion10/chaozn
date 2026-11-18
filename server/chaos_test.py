@@ -2,8 +2,9 @@
 Checks Chaos runs.
 
 Offline (always):
-  - replaying the recorded run through the run's HP tracker gives the recorded HP at every step
-    (battle losses, rests 306 -> 333 and 61 -> 127)
+  - replaying the recorded run through the run's HP tracker gives the recorded HP at every battle,
+    rest (306 -> 333, 61 -> 127) and spot-tied reply
+  - a rest shows old_hp + value = hp; a reply recorded in another run doesn't change HP or max
   - a rest the recording didn't have heals 20% of max HP, and the next battle starts from it
 With --port (a running server; writes server/state):
   - a Chaos battle after a Simulation battle is the Chaos battle (its own team), not the
@@ -61,14 +62,18 @@ def hp_of(key, reply):
 def offline() -> dict:
     import copy
     from chaos import ChaosRun
+    from replay_server import STAGE_CONTEXT
     checks, run, state = {}, ChaosRun(), {}
     steps = recorded_run()
     wrong = []
     for key, params, reply in steps:
         want = hp_of(key, reply)
         mine = copy.deepcopy(reply)
-        run.apply(key, params, mine, state)
-        if want is not None and hp_of(key, mine) != want:
+        run.apply(key, params, mine, state, same_run=key in STAGE_CONTEXT)
+        # replies not tied to a map spot may come from another recorded run: they show the run's HP
+        # but don't move it (a recorded change there, e.g. 30 -> 52 after the boss, lands at the next
+        # spot-tied reply instead)
+        if want is not None and (key in STAGE_CONTEXT or key == "safety_spot/select") and hp_of(key, mine) != want:
             wrong.append((key, hp_of(key, mine), want))
     checks[f"recorded run: HP matches at every step ({len(steps)} replies)"] = not wrong
     rests = [(hp_of(k, r)) for k, p, r in steps if k == "safety_spot/select" and p.get("ability_id") == "safety_ability_rest"]
@@ -80,6 +85,15 @@ def offline() -> dict:
     battle = copy.deepcopy(next(r for k, p, r in steps if k == "battle/battle_start"))
     run.apply("battle/battle_start", {}, battle, state)
     checks["extra rest: 61 -> 127, next battle starts at 127"] = state["chaos_hp"] == 127 and         hp_of("battle/battle_start", battle) == 127 and         battle["snapshot"]["cache"]["battle_stage_wt"]["player"]["status"]["info"]["S_CURRENT_HP"] == 127
+    act = next(x for x in rest["actions"] if "hp" in x)
+    checks["extra rest: the rest action shows 61 + 66 = 127 of 333"] = \
+        (act["old_hp"], act["value"], act["hp"], act["max_hp"]) == (61, 66, 127, 333)
+    # a reward reply recorded in another run (another team, max 222) must not change this run's HP or max
+    other = {"player": {"status": {"info": {"S_CURRENT_HP": 169, "S_HP": 222}}}}
+    state = {"chaos_hp": 306, "chaos_max": 333, "chaos_rec": 306}
+    run.apply("spot_reward/select", {}, other, state, same_run=False)
+    checks["a reply from another run keeps HP 306 of 333"] = (state["chaos_hp"], state["chaos_max"]) == (306, 333) \
+        and other["player"]["status"]["info"] == {"S_CURRENT_HP": 306, "S_HP": 333}
     if wrong:
         print("  first differences:", wrong[:5])
     return checks

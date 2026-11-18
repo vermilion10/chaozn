@@ -652,7 +652,8 @@ class Server:
             for k, v in task_cond.items():
                 cond.setdefault(k, []).extend(v)
         if str(state.get("stage") or "").startswith("chaos:") and reply.get("res") != "error":
-            self.chaos.apply(key, params, reply, state, exact=tier == "exact")   # the run's HP pool
+            self.chaos.apply(key, params, reply, state, exact=tier == "exact",
+                             same_run=key in STAGE_CONTEXT)   # the run's HP pool
         for category, ids in progress_events(key, params, reply, state.get("node")):
             self.progress.add(category, ids)
         # Free-pull counters ride along in reset_resp; show the account's, never the recorded ones.
