@@ -32,6 +32,7 @@ from account import Account  # noqa: E402
 from snapshots import PlayerStats, SnapshotBuilder, SupporterSwap  # noqa: E402
 from team import TeamSwap  # noqa: E402
 import mail  # noqa: E402
+from chaos import ChaosRun  # noqa: E402
 from gacha import Gacha  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -433,6 +434,7 @@ class Server:
         self.player_stats = PlayerStats()
         self.supporter_swap = SupporterSwap([c["reply"] for c in self.snapshots.captured])
         self.gacha = Gacha(self.account)
+        self.chaos = ChaosRun()
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self.log = open(LOG_DIR / f"server-{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a", encoding="utf-8")
         self.conn_id = 0
@@ -649,6 +651,8 @@ class Server:
             cond = reply.setdefault("mission_condition", {}).setdefault("condition", {})
             for k, v in task_cond.items():
                 cond.setdefault(k, []).extend(v)
+        if str(state.get("stage") or "").startswith("chaos:") and reply.get("res") != "error":
+            self.chaos.apply(key, params, reply, state, exact=tier == "exact")   # the run's HP pool
         for category, ids in progress_events(key, params, reply, state.get("node")):
             self.progress.add(category, ids)
         # Free-pull counters ride along in reset_resp; show the account's, never the recorded ones.
