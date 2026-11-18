@@ -127,6 +127,10 @@ async def online(port: int) -> dict:
                          finished_condition="default2")
         checks["after a reconnect, battle_end is the Chaos spot's (spot_state, floor)"] = \
             "spot_state" in end and "floor" in end
+        # spot 3 was only recorded in an older run with another team: the battle gets this run's team
+        await call(ws, 9, "stage", cmd="enter_spot", info={"spot_id": 3})
+        old = await call(ws, 10, "battle", cmd="battle_start")
+        checks[f"older run's battle (spot 3) gets the run's team {run_team}"] = team(old) == run_team
     return checks
 
 

@@ -83,6 +83,8 @@ class Bundle:
         stacks |= {int(k) for k, r in (wt.get("relicStackMap") or {}).items() if r in self.relics}
         self.named = {res: sid for res, sid in (wt.get("userStackMap") or {}).items() if res in owned_stack_res}
         stacks |= set(self.named.values())
+        # a Chaos battle mid-run can still list triggers that were used up: keep only existing ones
+        stacks = {x for x in stacks if str(x) in (wt.get("stackMap") or {})}
         self.stacks = stacks
         self.conds = {int(k) for k, v in (wt.get("condMap") or {}).items() if v.get("stack_id") in stacks}
         self.passives = [p for kind in (st.get("passives") or {}).values() for p in kind

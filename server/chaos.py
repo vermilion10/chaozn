@@ -67,14 +67,10 @@ class ChaosRun:
         if recorded is not None and exact and same_run:
             state["chaos_rec"] = recorded   # a borrowed reply's numbers belong to another run
         info = self._player_info(reply)
-        # max HP only from this run's own entry and battles: replies keyed by params alone (rewards,
-        # rest) can come from another recorded run with another team
+        # max HP from the run's entry only: other replies, battles included, can come from another
+        # recorded run whose team had other equipment (or a mental break, which cuts max HP by a third)
         if key == "chaos/enter_embody_chaos_stage" and "S_HP" in info:
             state["chaos_max"] = info["S_HP"]
-        if key == "battle/battle_start" and exact:
-            mx = (((reply.get("snapshot") or {}).get("cache") or {}).get("battle_init_wt") or {}).get("max_hp_init")
-            if mx:
-                state["chaos_max"] = mx
         if state.get("chaos_hp") is None:   # a new run, or a run continued after a server restart
             if "S_CURRENT_HP" in info:
                 state["chaos_hp"] = info["S_CURRENT_HP"]

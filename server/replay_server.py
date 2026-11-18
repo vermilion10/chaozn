@@ -651,6 +651,8 @@ class Server:
             cond = reply.setdefault("mission_condition", {}).setdefault("condition", {})
             for k, v in task_cond.items():
                 cond.setdefault(k, []).extend(v)
+        if key == "chaos/enter_embody_chaos_stage" and isinstance(reply.get("stage_info"), dict):
+            state["chaos_team"] = [c["res_id"] for c in reply["stage_info"].get("chars") or [] if isinstance(c, dict)]
         if str(state.get("stage") or "").startswith("chaos:") and reply.get("res") != "error":
             self.chaos.apply(key, params, reply, state, exact=tier == "exact",
                              same_run=key in STAGE_CONTEXT)   # the run's HP pool
@@ -741,9 +743,12 @@ class Server:
         levels and supporters."""
         if borrowed:
             self.build_snapshot(reply, state)
-        if not str(state.get("stage") or "").startswith(("story:", "sim:")):
+        stage = str(state.get("stage") or "")
+        if not stage.startswith(("story:", "sim:", "chaos:")):
             return
-        team = self.account.team("savedata", state.get("team_idx"))
+        # a Chaos run keeps the team it was entered with (its enter reply); story and Simulation use
+        # the save-data team they were entered with
+        team = state.get("chaos_team") if stage.startswith("chaos:") else             self.account.team("savedata", state.get("team_idx"))
         if team:
             for note in self.team_swap.apply(reply, team):
                 print(f"[srv] snapshot: team {note}")
