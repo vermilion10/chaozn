@@ -1,0 +1,20 @@
+# Recorded traffic: contains login tokens and session cookies
+captures/
+
+# Extracted game data and third-party sources
+data/
+vendor/
+
+# Local environment and build output
+.venv/
+__pycache__/
+*.pyc
+tools/ripper-cli/build/
+*.log
+
+# Server runtime state and logs
+server/state/
+server/logs/
+
+# Generated TLS certificate and key (recreated by the server)
+server/certs/
