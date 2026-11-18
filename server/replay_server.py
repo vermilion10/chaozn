@@ -481,9 +481,11 @@ class Server:
         def add_tasks(cond):
             for k, v in cond.items():
                 task_cond.setdefault(k, []).extend(v)
-        if key in (STAGE_ENTER, "simulation/enter_savedata_stage"):
-            state["snapshot_waves"] = None
+        if key in (STAGE_ENTER, "simulation/enter_savedata_stage", "chaos/enter_embody_chaos_stage", "stage/clear_stage"):
+            # a battle prepared for a story or Simulation stage belongs to that stage only
             state["prepared_battle"] = None
+        if key in (STAGE_ENTER, "simulation/enter_savedata_stage", "chaos/enter_embody_chaos_stage"):
+            state["snapshot_waves"] = None
         if key == STAGE_ENTER:
             state["turns"] = 0
             state["story_sim"] = params.get("story_map_simulation_id")
@@ -504,7 +506,8 @@ class Server:
         elif key == "battle/battle_start":
             state["ep_skills"] = 0
             prepared = state.get("prepared_battle")
-            if prepared is not None:   # made when the stage was entered (its team is in that reply)
+            if prepared is not None and str(state.get("stage") or "").startswith(("story:", "sim:")):
+                # made when the stage was entered (its team is in that reply)
                 qid = reply.get("qid")
                 reply.clear()
                 reply.update(copy.deepcopy(prepared), qid=qid)
