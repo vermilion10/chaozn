@@ -436,6 +436,7 @@ class Server:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self.log = open(LOG_DIR / f"server-{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a", encoding="utf-8")
         self.conn_id = 0
+        self.play_state = {"node": None}   # shared by every connection (one player)
 
     def _log(self, **event):
         self.log.write(json.dumps({"t": round(time.time(), 3), **event}, ensure_ascii=False) + "\n")
@@ -810,7 +811,10 @@ class Server:
 
     async def handler(self, ws):
         self.conn_id += 1
-        state = {"id": self.conn_id, "node": None}
+        # Where the player is (stage, map spot, battle in progress) belongs to the account, not the
+        # connection: the client reconnects by itself mid-battle and carries on where it was.
+        state = self.play_state
+        state["id"] = self.conn_id
         path = ws.request.path
         print(f"[srv] connection #{state['id']} path={path} subprotocol={ws.subprotocol}")
         self._log(conn=state["id"], event="open", path=path, headers=dict(ws.request.headers.raw_items()))

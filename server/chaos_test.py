@@ -41,6 +41,13 @@ async def online(port: int) -> dict:
         checks[f"chaos battle has the run's team {run_team} (Simulation had {team(sim)})"] = team(battle) == run_team
         checks["chaos battle is a Chaos stage"] = str(battle["snapshot"]["cache"]["battle_stage_wt"].get(
             "ingame_content_config_id", "")).startswith("content_chaos")
+    # the client reconnects by itself mid-battle; the battle must still end as this Chaos battle
+    async with session(port) as ws:
+        await ws.recv()
+        end = await call(ws, 8, "battle", cmd="battle_end", game_result="BATTLE_RESULT_TYPE_REWARD",
+                         finished_condition="default2")
+        checks["after a reconnect, battle_end is the Chaos spot's (spot_state, floor)"] = \
+            "spot_state" in end and "floor" in end
     return checks
 
 
