@@ -1,7 +1,7 @@
 """
 CZN replay server.
 
-Answers the Chaos Zero Nightmare client with responses recorded in captures/*/traffic.jsonl.
+Answers the game client with responses recorded in captures/*/traffic.jsonl.
 It speaks the real transport (TLS WebSocket on :13701, path /api/, subprotocol game-v1), so the
 unmodified client can connect to it through a hosts-file redirect.
 

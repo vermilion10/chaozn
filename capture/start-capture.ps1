@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Redirects the Chaos Zero Nightmare game server to a local mitmproxy and records all traffic.
+    Redirects the game server to a local mitmproxy and records all traffic.
 
 .DESCRIPTION
     1. Resolves the real game server IP (DNS only, ignoring the hosts file).

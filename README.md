@@ -1,6 +1,6 @@
-# CZN private server research
+# Private server research
 
-Tools for studying the Chaos Zero Nightmare PC client (STOVE build) as groundwork for a private server: extracting the client's data tables and recording its network traffic.
+Tools for studying the game's PC client (STOVE build) as groundwork for a private server: extracting the client's data tables and recording its network traffic.
 
 ## Layout
 

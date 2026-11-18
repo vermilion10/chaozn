@@ -1,6 +1,6 @@
 """
 mitmproxy addon that records every HTTP exchange and WebSocket frame between the
-Chaos Zero Nightmare client and its game server, decoded where possible.
+game client and its game server, decoded where possible.
 
 Output: <CZN_OUT>/traffic.jsonl, one JSON object per event, in arrival order.
 The goal is a complete record of a session (login -> lobby -> battle -> gacha)
