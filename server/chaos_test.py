@@ -94,6 +94,26 @@ def offline() -> dict:
     run.apply("spot_reward/select", {}, other, state, same_run=False)
     checks["a reply from another run keeps HP 306 of 333"] = (state["chaos_hp"], state["chaos_max"]) == (306, 333) \
         and other["player"]["status"]["info"] == {"S_CURRENT_HP": 306, "S_HP": 333}
+    # battle 7 was recorded during a mental break (max 222): a run at 235 enters at 222 of 222
+    b7 = next(copy.deepcopy(r) for k, p, r in steps if k == "battle/battle_start"
+              and r["snapshot"]["cache"]["battle_stage_wt"]["player"]["status"]["info"]["S_HP"] == 222)
+    state = {"chaos_hp": 235, "chaos_max": 333, "chaos_base": 333}
+    run.apply("battle/battle_start", {}, b7, state)
+    i = b7["snapshot"]["cache"]["battle_stage_wt"]["player"]["status"]["info"]
+    checks["mental break: 235 enters a 222-max battle at 222 of 222"] = \
+        (state["chaos_hp"], i["S_CURRENT_HP"], i["S_HP"]) == (222, 222, 222)
+    # equipment turned into credits (not recorded): credits + the reward's discard_currency
+    state = {"chaos_hp": 96, "chaos_max": 333}
+    got = next(copy.deepcopy(r) for k, p, r in steps if k == "spot_reward/get"
+               and any("discard_currency" in x for x in r["reward_info"]["info"]))
+    gain = next(x["discard_currency"] for x in got["reward_info"]["info"] if "discard_currency" in x)
+    idx = next(x["index"] for x in got["reward_info"]["info"] if "discard_currency" in x)
+    run.apply("spot_reward/get", {}, got, state)
+    run.apply("nonbattle/skip", {}, {"res": "ok", "ingame_currency": 209}, state)
+    disc = {"res": "ok"}
+    run.apply("spot_reward/discard", {"index": idx}, disc, state, same_run=False)
+    checks[f"discard: equipment becomes {gain} credits (209 -> {209 + gain})"] = \
+        disc.get("ingame_currency") == 209 + gain and state["chaos_credits"] == 209 + gain
     if wrong:
         print("  first differences:", wrong[:5])
     return checks

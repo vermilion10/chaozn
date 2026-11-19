@@ -57,40 +57,77 @@ class ChaosRun:
             return next((a["hp"] for a in reply.get("actions") or [] if isinstance(a, dict) and "hp" in a), None)
         return ChaosRun._player_info(reply).get("S_CURRENT_HP")
 
+    @staticmethod
+    def recorded_max(key, reply):
+        """The current max HP a reply reports (S_HP: lowered by a mental break, raised by equipment)."""
+        if key == "battle/battle_start":
+            st = ((reply.get("snapshot") or {}).get("cache") or {}).get("battle_stage_wt") or {}
+            return (((st.get("player") or {}).get("status") or {}).get("info") or {}).get("S_HP")
+        if key == "battle/battle_end":
+            return ((((reply.get("battle_info") or {}).get("char") or {}).get("status") or {}).get("info") or {}).get("S_HP")
+        return ChaosRun._player_info(reply).get("S_HP")
+
+    def credits(self, key: str, params: dict, reply: dict, state: dict, exact: bool):
+        """Run credits, and turning a reward's equipment into credits (spot_reward/discard, not recorded)."""
+        if key == "spot_reward/get" and isinstance(reply.get("reward_info"), dict):
+            state["chaos_discard"] = {str(r.get("index")): int(r["discard_currency"])
+                                      for r in reply["reward_info"].get("info") or []
+                                      if isinstance(r, dict) and "discard_currency" in r}
+        elif key == "spot_reward/discard" and reply.get("res") == "ok" and "ingame_currency" not in reply:
+            gain = (state.get("chaos_discard") or {}).pop(str(params.get("index")), 0)
+            reply.update(res_id="ingame_currency", ingame_currency=int(state.get("chaos_credits") or 0) + gain)
+            exact = True
+        if exact and isinstance(reply.get("ingame_currency"), int):
+            state["chaos_credits"] = reply["ingame_currency"]
+
     def apply(self, key: str, params: dict, reply: dict, state: dict, exact: bool = True, same_run: bool = True):
         """exact + same_run: the reply was recorded at this run's map spot for this request."""
         if key == "chaos/enter_embody_chaos_stage":
-            state["chaos_hp"] = None
-            state["chaos_rec"] = None
+            state.update(chaos_hp=None, chaos_rec=None, chaos_regist=None, chaos_discard={})
+        self.credits(key, params, reply, state, exact)
         recorded = self.recorded_hp(key, reply)
         prev_rec = state.get("chaos_rec")
         if recorded is not None and exact and same_run:
             state["chaos_rec"] = recorded   # a borrowed reply's numbers belong to another run
         info = self._player_info(reply)
-        # max HP from the run's entry only: other replies, battles included, can come from another
-        # recorded run whose team had other equipment (or a mental break, which cuts max HP by a third)
+        # max HP starts from the run's entry; later only replies recorded at this run's spot change it
+        # (a mental break cuts it by a third, equipment raises it). Replies from another recorded run
+        # had another team and equipment.
         if key == "chaos/enter_embody_chaos_stage" and "S_HP" in info:
             state["chaos_max"] = info["S_HP"]
+            state["chaos_base"] = info.get("S_HP_INIT") or info["S_HP"]
+        else:
+            cur_max = self.recorded_max(key, reply)
+            if cur_max and exact and same_run:
+                state["chaos_max"] = cur_max
         if state.get("chaos_hp") is None:   # a new run, or a run continued after a server restart
             if "S_CURRENT_HP" in info:
                 state["chaos_hp"] = info["S_CURRENT_HP"]
             else:
                 return
         hp, top = state["chaos_hp"], state.get("chaos_max") or state["chaos_hp"]
+        hp = min(hp, top)   # a mental break lowers max HP below the current HP
 
         if key == "battle/battle_start":
+            state["chaos_regist"] = hp
             cache = (reply.get("snapshot") or {}).get("cache") or {}
             st, wt, init = cache.get("battle_stage_wt") or {}, cache.get("battle_wt") or {}, cache.get("battle_init_wt") or {}
             for rec in (st.get("player"), wt.get("char")):
                 i = ((rec or {}).get("status") or {}).get("info")
                 if i and "S_CURRENT_HP" in i:
                     i["S_CURRENT_HP"] = hp
+                    if "S_HP" in i:
+                        i["S_HP"] = top
+                    if "S_HP_REGIST" in i:
+                        i["S_HP_REGIST"] = hp
             if "init_curhp" in init:
                 init["init_curhp"] = hp
             for block in wt.get("action_blocks") or []:
                 for a in block.get("actions", []):
                     if a.get("type") == "action_deck_setting" and "hp" in a:
                         a["hp"] = hp
+                        if "max_hp" in a:
+                            a["max_hp"] = top
         elif key == "battle/battle_end" and isinstance(reply.get("battle_info"), dict):
             bi = reply["battle_info"]
             ci = ((bi.get("char") or {}).get("status") or {}).get("info") or {}
@@ -108,10 +145,11 @@ class ChaosRun:
         elif exact and same_run and recorded is not None and prev_rec is not None and recorded != prev_rec:
             hp = max(1, min(top, hp + recorded - prev_rec))   # e.g. a reward that heals
         state["chaos_hp"] = hp
-        self._show(reply, hp, top)
+        self._show(reply, hp, {"S_HP": top, "S_HP_INIT": state.get("chaos_base") or top,
+                               "S_HP_REGIST": state.get("chaos_regist")})
 
     @classmethod
-    def _show(cls, node, hp, top):
+    def _show(cls, node, hp, maxes):
         """Every `player` record (not the 'without this item' copies kept by equipment) shows the run HP."""
         if isinstance(node, dict):
             for k, v in node.items():
@@ -121,10 +159,10 @@ class ChaosRun:
                     i = (v.get("status") or {}).get("info") or {}
                     if "S_CURRENT_HP" in i:
                         i["S_CURRENT_HP"] = hp
-                        for m in ("S_HP", "S_HP_INIT", "S_HP_REGIST"):
-                            if m in i:
-                                i[m] = top
-                cls._show(v, hp, top)
+                        for m, value in maxes.items():
+                            if m in i and value is not None:
+                                i[m] = value
+                cls._show(v, hp, maxes)
         elif isinstance(node, list):
             for x in node:
-                cls._show(x, hp, top)
+                cls._show(x, hp, maxes)
