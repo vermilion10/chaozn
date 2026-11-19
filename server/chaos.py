@@ -33,6 +33,7 @@ def _list(v):
 
 class ChaosRun:
     def __init__(self):
+        self.eq_slot = {}   # equipment res id -> slot type, learned from replies
         nb = {r["id"]: r for r in _rows("nb_eff(etc)@nb_eff.json")}
         self.heal_pct = {}   # safety ability id -> heal % of max HP
         for a in _rows("ability@ability.json"):
@@ -65,6 +66,49 @@ class ChaosRun:
         if key == "battle/battle_end":
             return ((((reply.get("battle_info") or {}).get("char") or {}).get("status") or {}).get("info") or {}).get("S_HP")
         return ChaosRun._player_info(reply).get("S_HP")
+
+    def _equipment(self, key, params, reply, state, exact):
+        """
+        Credits from equipment and rest-spot choices: an equipment placed in an occupied slot sells the
+        old one for its discard value; training (a card for a cost) charges when the card is taken.
+        """
+        slots = self.eq_slot
+        for e in reply.get("equipments") or []:
+            if isinstance(e, dict) and "res_id" in e and "slot_type" in e:
+                slots[e["res_id"]] = e["slot_type"]
+        worn = state.setdefault("chaos_eq", {})   # "char:slot" -> sell value
+        if key == "spot_reward/get" and isinstance(reply.get("reward_info"), dict):
+            state["chaos_eq_offer"] = {str(r.get("index")): (int(r.get("discard_currency") or 0),
+                                       [x.get("res_id") for x in r.get("reward") or [] if isinstance(x, dict) and x.get("type") == "EQUIPMENT"])
+                                       for r in reply["reward_info"].get("info") or [] if isinstance(r, dict)}
+        elif key == "spot_reward/select":
+            value, offered = (state.get("chaos_eq_offer") or {}).get(str(params.get("index")), (0, []))
+            (state.get("chaos_discard") or {}).pop(str(params.get("index")), None)
+            i = int(params.get("slot_index") or 0)
+            res = offered[i] if i < len(offered) else None
+            got = (reply.get("reward") or {}).get("equipment") if exact else None
+            slot = got.get("slot_type") if isinstance(got, dict) and got.get("res_id") == res else slots.get(res)
+            if res and slot is not None:
+                where = f"{params.get('char_index')}:{slot}"
+                old = worn.get(where, 0)
+                worn[where] = value
+                return old
+        elif key == "nonbattle/select" and params.get("slot_id") is not None:
+            res = next((r for r in params.get("select_resids") or [] if str(r).startswith("eq_")), None)
+            if res and slots.get(res) is not None:
+                where = f"{params['slot_id']}:{slots[res]}"
+                old = worn.get(where, 0)
+                worn[where] = 0   # an encounter's equipment: its sell value isn't in the reply
+                return old
+        elif key == "safety_spot/select":
+            sel = (reply.get("safety_info") or {}).get("select_ability") or {}
+            state["chaos_cost"] = int(sel.get("cost") or 0) if exact and sel.get("ability_id") == params.get("ability_id") else 0
+        elif key == "nonbattle/select" and state.get("chaos_cost") and params.get("select_resids"):
+            cost, state["chaos_cost"] = state["chaos_cost"], 0
+            return -cost
+        elif key == "nonbattle/skip":
+            state["chaos_cost"] = 0
+        return 0
 
     @staticmethod
     def _credit_slots(reply):
@@ -104,32 +148,65 @@ class ChaosRun:
             if not slots:   # not recorded: answer like the other reward choices
                 reply.update(res_id="ingame_currency", ingame_currency=0, actions=[])
                 slots = [reply]
+        elif key == "encounter/select_option" and exact:
+            state["chaos_option_borrowed"] = False   # the recorded effects follow in play_reward
         elif key == "encounter/select_option":
+            state["chaos_option_borrowed"] = True    # another option's reply: its effects don't apply
             sid = (params.get("info") or {}).get("select_id")
             gain = sum(int(x.get("value") or 0) for x in self._option(state, sid) if x.get("type") == "CREDIT_VALUE")
-        credits, rec = state.get("chaos_credits"), state.get("chaos_credit_rec")
-        # a reply recorded at this spot for this choice already has the change (bonuses included)
-        if exact and (same_run or key == "encounter/select_option") and key != "spot_reward/discard":
-            gain = None
-        if gain is not None and credits is not None:
-            credits, rec = max(0, credits + gain), None   # the next recorded value is a new baseline
-        elif recorded is not None:
+        if key in ("stage/enter_spot", "encounter/exit_encounter"):
+            state["chaos_option_borrowed"] = False
+        # choices that change credits by rules not modelled yet (an equipment pick selling the one it
+        # replaces, a training's cost): the recorded change, when this choice was recorded
+        equip = self._equipment(key, params, reply, state, exact)
+        if equip:
+            gain = (gain or 0) + equip
+        credits = state.get("chaos_credits")
+        if credits is None:   # the run's first reply that carries credits
+            credits = recorded
             if credits is None:
-                credits = recorded
-            elif exact and same_run and rec is not None:
-                credits = max(0, credits + recorded - rec)
-            if exact and same_run:
-                rec = recorded
-        state["chaos_credits"], state["chaos_credit_rec"] = credits, rec
-        if credits is not None:
-            for d in slots:
-                d["ingame_currency"] = credits
+                return
+        else:
+            credits = max(0, credits + (gain or 0))
+        # effects that change credits on the way (e.g. a fate bonus when entering a spot) carry the
+        # recorded before/after values: apply their change to the run's credits
+        for d in slots:   # the value before the reply's own effects, as the server sends it
+            d["ingame_currency"] = credits
+        done = {}   # the same action can be listed twice (in actions and in the encounter history)
+        for act in self._currency_actions(reply):
+            aid = act.get("id", id(act))
+            if aid not in done:
+                change = int(act.get("value") or 0) - int(act.get("from_value") or 0)
+                if state.get("chaos_option_borrowed"):
+                    change = 0   # another option's effect
+                done[aid] = (credits, max(0, credits + change))
+                credits = done[aid][1]
+            act["from_value"], act["value"] = done[aid]
+        state["chaos_credits"] = credits
+        amount = ((((reply.get("snapshot") or {}).get("cache") or {}).get("battle_stage_wt") or {})
+                  .get("ingame_currency") or {}).get("ingame_currency")
+        if isinstance(amount, dict) and "amount" in amount:
+            amount["amount"] = credits
+
+    @classmethod
+    def _currency_actions(cls, node):
+        if isinstance(node, dict):
+            if node.get("currency_id") == "ingame_currency" and "from_value" in node and "value" in node:
+                yield node
+                return
+            for k, v in node.items():
+                if k != "snapshot":
+                    yield from cls._currency_actions(v)
+        elif isinstance(node, list):
+            for x in node:
+                yield from cls._currency_actions(x)
 
     def apply(self, key: str, params: dict, reply: dict, state: dict, exact: bool = True, same_run: bool = True):
         """exact + same_run: the reply was recorded at this run's map spot for this request."""
         if key == "chaos/enter_embody_chaos_stage":
             state.update(chaos_hp=None, chaos_rec=None, chaos_regist=None, chaos_discard={}, chaos_coins={},
-                         chaos_options=[], chaos_credits=None, chaos_credit_rec=None)
+                         chaos_options=[], chaos_credits=None,
+                         chaos_eq={}, chaos_eq_offer={}, chaos_cost=0)
         self.credits(key, params, reply, state, exact, same_run)
         recorded = self.recorded_hp(key, reply)
         prev_rec = state.get("chaos_rec")
