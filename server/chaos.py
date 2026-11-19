@@ -15,10 +15,12 @@ and every reply of the run shows it: the battle snapshot (player, battle_wt.char
 deck-setting action), battle_end, the rest action, and every `player` record.
 """
 
+import copy
 import json
 from pathlib import Path
 
 DB = Path(__file__).resolve().parent.parent / "data" / "db"
+SLOT_OF = {"EQUIP_WEAPON": 1, "EQUIP_ARMOR": 2, "EQUIP_ACC": 3}   # relic_type -> slot_type
 
 
 def _rows(name):
@@ -33,7 +35,8 @@ def _list(v):
 
 class ChaosRun:
     def __init__(self):
-        self.eq_slot = {}   # equipment res id -> slot type, learned from replies
+        self.eq_slot = {r["id"]: SLOT_OF[r["relic_type"]] for r in _rows("relic@relic.json")
+                        if r.get("relic_type") in SLOT_OF}   # equipment res id -> slot type
         nb = {r["id"]: r for r in _rows("nb_eff(etc)@nb_eff.json")}
         self.heal_pct = {}   # safety ability id -> heal % of max HP
         for a in _rows("ability@ability.json"):
@@ -110,6 +113,73 @@ class ChaosRun:
             state["chaos_cost"] = 0
         return 0
 
+    def _gear(self, key, params, reply, state, exact):
+        """
+        The run's equipment. A pick answered with another pick's reply (another item or combatant)
+        is rewritten to put the chosen item on the chosen combatant; equipment turned into credits
+        is answered with that reward marked done; replies listing the run's equipment show this run's.
+        """
+        if key == "chaos/enter_embody_chaos_stage":
+            si = reply.get("stage_info") if isinstance(reply.get("stage_info"), dict) else {}
+            state["chaos_equipments"] = copy.deepcopy(reply.get("equipments") or si.get("equipments") or [])
+        if key == "spot_reward/get" and isinstance(reply.get("reward_info"), dict):
+            state["chaos_rewards"] = {str(r.get("index")): copy.deepcopy(r) for r in reply["reward_info"].get("info") or []
+                                      if isinstance(r, dict)}
+        entry = (state.get("chaos_rewards") or {}).get(str(params.get("index")))
+        if key == "spot_reward/select" and entry:
+            eqs = [x for x in entry.get("reward") or [] if isinstance(x, dict) and x.get("type") == "EQUIPMENT"]
+            i, char = int(params.get("slot_index") or 0), params.get("char_index")
+            if i < len(eqs):
+                res = eqs[i].get("res_id")
+                got = (reply.get("reward") or {}).get("equipment")
+                if not (isinstance(got, dict) and got.get("res_id") == res and got.get("char_id") == char):
+                    got = self._new_eq(state, got, char, res)
+                    r = copy.deepcopy(entry)
+                    r.update(completed="yes", completed_index=i, equipment=got)
+                    reply.update(index=params.get("index"), slot_index=i, reward=r)
+                self._wear(state, got)
+        elif key == "spot_reward/discard" and entry:
+            r = copy.deepcopy(entry)
+            r["completed"] = "discard"
+            reply.update(index=params.get("index"), reward=r)
+        elif key == "nonbattle/select" and params.get("slot_id") is not None:
+            res = next((r for r in params.get("select_resids") or [] if str(r).startswith("eq_")), None)
+            char = params["slot_id"]
+            acts = [a for a in reply.get("actions") or [] if isinstance(a, dict) and a.get("type") == "EQUIPMENT_GET"]
+            if res:
+                given = [e for a in acts for e in a.get("result_equipments") or [] if isinstance(e, dict)]
+                got = next((e for e in given if e.get("res_id") == res and e.get("char_id") == char), None)
+                if got is None:
+                    got = self._new_eq(state, given[0] if given else None, char, res)
+                    if not acts:   # another kind of pick's reply (e.g. a card copy)
+                        acts = [{"id": got["id"], "type": "EQUIPMENT_GET", "done": True, "result_msg": "",
+                                 "show_cant_spark_popup": []}]
+                        reply["actions"] = acts
+                    for a in acts:
+                        a["result_equipments"] = [copy.deepcopy(got)]
+                self._wear(state, got)
+        own = state.get("chaos_equipments")
+        if isinstance(reply.get("equipments"), list):
+            if exact and key != "nonbattle/select" and key != "spot_reward/select":
+                state["chaos_equipments"] = copy.deepcopy(reply["equipments"])
+            elif own is not None:
+                reply["equipments"] = copy.deepcopy(own)
+        elif key in ("nonbattle/select", "spot_reward/select") and own and reply.get("res") == "ok" and                 (params.get("slot_id") is not None or key == "spot_reward/select"):
+            reply["equipments"] = copy.deepcopy(own)
+
+    def _new_eq(self, state, template, char, res):
+        e = copy.deepcopy(template) if isinstance(template, dict) else {"active": True, "star_grade": 1}
+        state["chaos_eq_id"] = n = int(state.get("chaos_eq_id") or 90000) + 1
+        e.update(id=n, char_id=char, res_id=res, slot_type=self.eq_slot.get(res, e.get("slot_type")))
+        return e
+
+    @staticmethod
+    def _wear(state, e):
+        """Put e on its combatant, replacing what that combatant had in the same slot."""
+        own = [x for x in state.get("chaos_equipments") or []
+               if not (x.get("char_id") == e.get("char_id") and x.get("slot_type") == e.get("slot_type"))]
+        state["chaos_equipments"] = own + [copy.deepcopy(e)]
+
     @staticmethod
     def _credit_slots(reply):
         """The dicts that carry the run's credits: the reply itself, or its encounter `result`."""
@@ -145,8 +215,8 @@ class ChaosRun:
             gain = (state.get("chaos_coins") or {}).pop(str(params.get("index")), 0)
         elif key == "spot_reward/discard" and reply.get("res") == "ok":
             gain = (state.get("chaos_discard") or {}).pop(str(params.get("index")), 0)
-            if not slots:   # not recorded: answer like the other reward choices
-                reply.update(res_id="ingame_currency", ingame_currency=0, actions=[])
+            if not slots:   # not recorded: the live reply carries the credits after the discard
+                reply["ingame_currency"] = 0
                 slots = [reply]
         elif key == "encounter/select_option" and exact:
             state["chaos_option_borrowed"] = False   # the recorded effects follow in play_reward
@@ -206,7 +276,8 @@ class ChaosRun:
         if key == "chaos/enter_embody_chaos_stage":
             state.update(chaos_hp=None, chaos_rec=None, chaos_regist=None, chaos_discard={}, chaos_coins={},
                          chaos_options=[], chaos_credits=None,
-                         chaos_eq={}, chaos_eq_offer={}, chaos_cost=0)
+                         chaos_eq={}, chaos_eq_offer={}, chaos_cost=0, chaos_rewards={})
+        self._gear(key, params, reply, state, exact)
         self.credits(key, params, reply, state, exact, same_run)
         recorded = self.recorded_hp(key, reply)
         prev_rec = state.get("chaos_rec")

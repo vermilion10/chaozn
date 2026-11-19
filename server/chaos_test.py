@@ -26,11 +26,15 @@ CHAOS_ENTER = {"stage_component_res_id": 110000003, "is_psychosis_mode": False,
                               "chaos_id": "chaos_01", "is_psychosis_mode": False}}
 
 
-def recorded_run():
-    """(key, params, reply) of the newest recorded Chaos run, in order (first enter to clear_stage)."""
+OLD_RUN = "20261118-132558-asia"   # a run with a healing rest and a mental break
+NEW_RUN = "20261119-200826-asia"   # a run with equipment picks, training and equipment turned into credits
+
+
+def recorded_run(capture=OLD_RUN):
+    """(key, params, reply) of a capture's first recorded Chaos run, in order (first enter to clear_stage)."""
     import json
     from replay_server import CAPTURES, command_key
-    path = sorted(p for p in CAPTURES.glob("*/traffic.jsonl") if '"enter_embody_chaos_stage"' in p.read_text(encoding="utf-8"))[-1]
+    path = CAPTURES / capture / "traffic.jsonl"
     pend, out = {}, []
     for line in open(path, encoding="utf-8"):
         ev = json.loads(line)
@@ -137,6 +141,68 @@ def offline() -> dict:
     checks["borrowed HP option: 290 - 10% = 261"] = state["chaos_hp"] == 261
     if wrong:
         print("  first differences:", wrong[:5])
+    checks.update(equipment_run())
+    return checks
+
+
+def equipment_run() -> dict:
+    """The run with equipment: replayed as recorded, then with picks answered by other picks' replies."""
+    import copy
+    from chaos import ChaosRun
+    from replay_server import STAGE_CONTEXT
+    checks, run, state = {}, ChaosRun(), {}
+    steps = recorded_run(NEW_RUN)
+    wrong = []
+    for n, (key, params, reply) in enumerate(steps):
+        mine = copy.deepcopy(reply)
+        run.apply(key, params, mine, state, same_run=key in STAGE_CONTEXT)
+        rc, mc = ChaosRun._credit_slots(reply), ChaosRun._credit_slots(mine)
+        if rc and rc[0]["ingame_currency"] != mc[0]["ingame_currency"]:
+            wrong.append((n, key, mc[0]["ingame_currency"], rc[0]["ingame_currency"]))
+        if isinstance(reply.get("equipments"), list) and mine["equipments"] != reply["equipments"]:
+            wrong.append((n, key, "equipments"))
+    checks[f"equipment run: credits and equipment match at every step ({len(steps)} replies)"] = not wrong
+    if wrong:
+        print("  equipment run differences:", wrong[:5])
+    idx = lambda k, f=lambda p: True: next(i for i, (kk, p, r) in enumerate(steps) if kk == k and f(p))
+    # the final reward's equipment turned into 60 credits, answered with a reply recorded for another reward
+    d = idx("spot_reward/discard")
+    state = {}
+    for key, params, reply in steps[:d]:
+        run.apply(key, params, copy.deepcopy(reply), state, same_run=key in STAGE_CONTEXT)
+    before = state["chaos_credits"]
+    other = copy.deepcopy(steps[d][2])
+    other.update(index=0, reward={"index": 0, "completed": "discard", "reward": []}, ingame_currency=1)
+    run.apply("spot_reward/discard", steps[d][1], other, state, exact=False, same_run=False)
+    want = copy.deepcopy(steps[d][2]["reward"])
+    checks[f"discard: reply marks reward {steps[d][1]['index']} done, {before} + 60 = {before + 60}"] =         other["index"] == steps[d][1]["index"] and other["reward"] == want and other["ingame_currency"] == before + 60
+    # an encounter equipment pick answered with a card pick's reply: the armor goes to Tressa (3)
+    e = idx("nonbattle/select", lambda p: p.get("slot_id") == 3 and p["select_resids"] == ["eq_pub_015"])
+    state = {}
+    for key, params, reply in steps[:e]:
+        run.apply(key, params, copy.deepcopy(reply), state, same_run=key in STAGE_CONTEXT)
+    card = copy.deepcopy(next(r for k, p, r in steps if k == "nonbattle/select" and p.get("select_ids") and "slot_id" not in p))
+    run.apply("nonbattle/select", steps[e][1], card, state, exact=False, same_run=False)
+    got = [(x["char_id"], x["res_id"], x["slot_type"]) for a in card["actions"] if a.get("type") == "EQUIPMENT_GET"
+           for x in a["result_equipments"]]
+    checks["encounter pick from a card reply: armor eq_pub_015 goes to combatant 3, slot 2"] =         got == [(3, "eq_pub_015", 2)] and (3, "eq_pub_015", 2) in [(x["char_id"], x["res_id"], x["slot_type"]) for x in card["equipments"]]
+    # the same pick answered with another equipment pick (a sword for combatant 1)
+    sword = copy.deepcopy(next(r for k, p, r in steps if k == "nonbattle/select" and p.get("select_resids") == ["eq_pub_001"]))
+    state2 = copy.deepcopy(state)
+    run.apply("nonbattle/select", steps[e][1], sword, state2, exact=False, same_run=False)
+    got = [(x["char_id"], x["res_id"], x["slot_type"]) for a in sword["actions"] if a.get("type") == "EQUIPMENT_GET"
+           for x in a["result_equipments"]]
+    want = sorted((x["char_id"], x["res_id"], x["slot_type"]) for x in steps[e][2]["equipments"])
+    checks["encounter pick from another pick's reply: armor to combatant 3, run equipment as recorded"] =         set(got) == {(3, "eq_pub_015", 2)} and sorted((x["char_id"], x["res_id"], x["slot_type"]) for x in sword["equipments"]) == want
+    # a battle reward's equipment for Tressa (3), answered with the pick recorded for Magna (2)
+    g = idx("spot_reward/select")
+    state = {}
+    for key, params, reply in steps[:g]:
+        run.apply(key, params, copy.deepcopy(reply), state, same_run=key in STAGE_CONTEXT)
+    rep = copy.deepcopy(steps[g][2])
+    run.apply("spot_reward/select", dict(steps[g][1], char_index=3), rep, state, exact=False, same_run=False)
+    eq = rep["reward"]["equipment"]
+    checks[f"reward pick for combatant 3 from combatant 2's reply: {eq['res_id']} on 3"] =         eq["char_id"] == 3 and any(x["char_id"] == 3 and x["res_id"] == eq["res_id"] for x in rep["equipments"])
     return checks
 
 

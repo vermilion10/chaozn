@@ -92,6 +92,11 @@ def stage_mode(sig: str):
     return stage.split(":", 1)[0] if isinstance(stage, str) else None
 
 
+def shape(sig: str) -> str:
+    """The names of a request's own parameters: a card pick and an equipment pick differ here."""
+    return ",".join(sorted(k for k in json.loads(sig) if not k.startswith("@")))
+
+
 def plain(sig: str) -> str:
     """A signature without the stage context: the request's own parameters only."""
     return json.dumps({k: v for k, v in json.loads(sig).items() if not k.startswith("@")}, sort_keys=True,
@@ -128,6 +133,7 @@ class ReplayStore:
         self.by_mode = {}   # (key, stage mode) -> reply, e.g. ("stage/clear_stage", "sim")
         # same, but also matching the request's own params (e.g. a clear vs a retreat)
         self.by_mode_params = {}   # (key, stage mode, plain params) -> reply
+        self.by_mode_shape = {}    # (key, stage mode, param names) -> reply, e.g. an equipment pick (slot_id)
         self.by_key_params = {}    # (key, plain params) -> reply
         self.session = None
         self.seed = {"episodes": [], "tutorials": [], "unlocks": []}
@@ -188,6 +194,7 @@ class ReplayStore:
                         if mode:
                             self.by_mode[(req[0], mode)] = reply
                             self.by_mode_params[(req[0], mode, plain(req[1]))] = reply
+                            self.by_mode_shape[(req[0], mode, shape(req[1]))] = reply
                         self.pairs += 1
                         self._note_progress(req, reply)
 
@@ -273,6 +280,8 @@ class ReplayStore:
         mode, own = stage_mode(sig), plain(sig)
         if mode and (key, mode, own) in self.by_mode_params:   # same kind of stage, same params
             return "mode", self.by_mode_params[(key, mode, own)]
+        if mode and (key, mode, shape(sig)) in self.by_mode_shape:   # same kind of request (same param names)
+            return "mode", self.by_mode_shape[(key, mode, shape(sig))]
         if mode and (key, mode) in self.by_mode:   # same kind of stage: story / chaos / sim
             return "mode", self.by_mode[(key, mode)]
         if (key, own) in self.by_key_params:
