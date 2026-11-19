@@ -65,7 +65,7 @@ def offline() -> dict:
     from replay_server import STAGE_CONTEXT
     checks, run, state = {}, ChaosRun(), {}
     steps = recorded_run()
-    wrong = []
+    wrong, wrong_crd = [], []
     for key, params, reply in steps:
         want = hp_of(key, reply)
         mine = copy.deepcopy(reply)
@@ -73,9 +73,16 @@ def offline() -> dict:
         # replies not tied to a map spot may come from another recorded run: they show the run's HP
         # but don't move it (a recorded change there, e.g. 30 -> 52 after the boss, lands at the next
         # spot-tied reply instead)
+        rc = ChaosRun._credit_slots(reply)
+        if rc and key in STAGE_CONTEXT:   # other replies show the run credits but may be borrowed
+            if ChaosRun._credit_slots(mine)[0]["ingame_currency"] != rc[0]["ingame_currency"]:
+                wrong_crd.append((key, ChaosRun._credit_slots(mine)[0]["ingame_currency"], rc[0]["ingame_currency"]))
         if want is not None and (key in STAGE_CONTEXT or key == "safety_spot/select") and hp_of(key, mine) != want:
             wrong.append((key, hp_of(key, mine), want))
     checks[f"recorded run: HP matches at every step ({len(steps)} replies)"] = not wrong
+    checks["recorded run: credits match at every spot-tied step"] = not wrong_crd
+    if wrong_crd:
+        print("  credit differences:", wrong_crd[:5])
     rests = [(hp_of(k, r)) for k, p, r in steps if k == "safety_spot/select" and p.get("ability_id") == "safety_ability_rest"]
     checks[f"recorded run: rests heal as recorded {rests}"] = not wrong and rests == [333, 127]
     # a rest the recording didn't have: from 61 of 333, +66, and the next battle starts there
@@ -97,7 +104,10 @@ def offline() -> dict:
     # battle 7 was recorded during a mental break (max 222): a run at 235 enters at 222 of 222
     b7 = next(copy.deepcopy(r) for k, p, r in steps if k == "battle/battle_start"
               and r["snapshot"]["cache"]["battle_stage_wt"]["player"]["status"]["info"]["S_HP"] == 222)
+    before = next(copy.deepcopy(r) for k, p, r in steps if k == "battle/reward_complete"
+                  and ChaosRun._player_info(r).get("S_HP") == 222)
     state = {"chaos_hp": 235, "chaos_max": 333, "chaos_base": 333}
+    run.apply("battle/reward_complete", {}, before, state)   # the map already shows the break
     run.apply("battle/battle_start", {}, b7, state)
     i = b7["snapshot"]["cache"]["battle_stage_wt"]["player"]["status"]["info"]
     checks["mental break: 235 enters a 222-max battle at 222 of 222"] = \
@@ -114,6 +124,17 @@ def offline() -> dict:
     run.apply("spot_reward/discard", {"index": idx}, disc, state, same_run=False)
     checks[f"discard: equipment becomes {gain} credits (209 -> {209 + gain})"] = \
         disc.get("ingame_currency") == 209 + gain and state["chaos_credits"] == 209 + gain
+    # an encounter option whose reply is borrowed: its credits and HP come from get_options
+    opts = {"result": {"options": [
+        {"id": "x_s3", "succ_rewards": [[{"res_id": "get_crd_100", "type": "CREDIT_VALUE", "value": 100}]]},
+        {"id": "x_s1", "succ_rewards": [[{"res_id": "dw_hp_10", "type": "HP_PCT", "value": -10}]]}], "ingame_currency": 84}}
+    state = {"chaos_hp": 290, "chaos_max": 333, "chaos_credits": 84}
+    run.apply("encounter/get_options", {}, opts, state)
+    sel = {"res": "ok", "result": {"ingame_currency": 401}}
+    run.apply("encounter/select_option", {"info": {"select_id": "x_s3"}}, sel, state, exact=False, same_run=False)
+    checks["borrowed credit option: 84 + 100 = 184"] = sel["result"]["ingame_currency"] == 184 == state["chaos_credits"]
+    run.apply("encounter/select_option", {"info": {"select_id": "x_s1"}}, {"res": "ok"}, state, exact=False, same_run=False)
+    checks["borrowed HP option: 290 - 10% = 261"] = state["chaos_hp"] == 261
     if wrong:
         print("  first differences:", wrong[:5])
     return checks
