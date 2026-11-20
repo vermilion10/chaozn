@@ -35,6 +35,10 @@ def _list(v):
 
 class ChaosRun:
     def __init__(self):
+        # health an accessory adds, by star grade (only accessories add health)
+        self.acc_hp = {int(r["id"]): int(r["s_hp"]) for r in _rows("equip_stat_define@equip_stat_define.json")
+                       if str(r.get("id")).isdigit()}
+        self.eq_rarity = {r["id"]: r.get("rarity") for r in _rows("relic@relic.json")}
         self.eq_slot = {r["id"]: SLOT_OF[r["relic_type"]] for r in _rows("relic@relic.json")
                         if r.get("relic_type") in SLOT_OF}   # equipment res id -> slot type
         nb = {r["id"]: r for r in _rows("nb_eff(etc)@nb_eff.json")}
@@ -344,12 +348,15 @@ class ChaosRun:
             if not slots:
                 reply["ingame_currency"] = 0
                 slots = [reply]
-        elif key == "encounter/select_option" and exact:
-            state["chaos_option_borrowed"] = False   # the recorded effects follow in play_reward
         elif key == "encounter/select_option":
-            state["chaos_option_borrowed"] = True    # another option's reply: its effects don't apply
+            # the option's own credits, from get_options; the recorded replies that follow belong to
+            # the recording's choice and history, so their credit changes don't apply
+            state["chaos_option_borrowed"] = True
             sid = (params.get("info") or {}).get("select_id")
-            gain = sum(int(x.get("value") or 0) for x in self._option(state, sid) if x.get("type") == "CREDIT_VALUE")
+            # paid out by the next encounter step, as the live server shows it (play_reward still shows
+            # the credits before it)
+            state["chaos_option_gain"] = sum(int(x.get("value") or 0) for x in self._option(state, sid)
+                                             if x.get("type") == "CREDIT_VALUE")
         if key in ("stage/enter_spot", "encounter/exit_encounter"):
             state["chaos_option_borrowed"] = False
         # choices that change credits by rules not modelled yet (an equipment pick selling the one it
@@ -378,6 +385,8 @@ class ChaosRun:
                 done[aid] = (credits, max(0, credits + change))
                 credits = done[aid][1]
             act["from_value"], act["value"] = done[aid]
+        if key.startswith("encounter/") and key not in ("encounter/select_option", "encounter/roll_dice")                 and state.get("chaos_option_gain"):
+            credits = max(0, credits + state.pop("chaos_option_gain"))
         state["chaos_credits"] = credits
         amount = ((((reply.get("snapshot") or {}).get("cache") or {}).get("battle_stage_wt") or {})
                   .get("ingame_currency") or {}).get("ingame_currency")
@@ -424,20 +433,44 @@ class ChaosRun:
         # had another team and equipment.
         if key == "chaos/enter_embody_chaos_stage" and "S_HP" in info:
             state["chaos_max"] = state["chaos_rec_max"] = info["S_HP"]
+            state["chaos_break"] = 0
+            state["chaos_gear_hp"] = 0
             state["chaos_base"] = info.get("S_HP_INIT") or info["S_HP"]
         else:
             cur_max = self.recorded_max(key, reply)
             if cur_max and exact and same_run:
                 # the recording's change (a mental break, its equipment), on top of the run's own
                 # changes (an option raising max HP): a recorded value alone would undo those
+                # only a mental break (max HP down) and its recovery: a rise past that came from the
+                # recording's own equipment
                 prev = state.get("chaos_rec_max")
-                state["chaos_max"] = cur_max if prev is None or not state.get("chaos_max") else                     max(1, state["chaos_max"] + cur_max - prev)
+                if prev is None or not state.get("chaos_max"):
+                    state["chaos_max"] = cur_max
+                elif cur_max < prev:
+                    state["chaos_max"] = max(1, state["chaos_max"] - (prev - cur_max))
+                    state["chaos_break"] = int(state.get("chaos_break") or 0) + prev - cur_max
+                elif cur_max > prev and state.get("chaos_break"):
+                    back = min(cur_max - prev, state["chaos_break"])
+                    state["chaos_max"] += back
+                    state["chaos_break"] -= back
                 state["chaos_rec_max"] = cur_max
         if state.get("chaos_hp") is None:   # a new run, or a run continued after a server restart
             if "S_CURRENT_HP" in info:
                 state["chaos_hp"] = info["S_CURRENT_HP"]
             else:
                 return
+        # the run's own accessories add health (equipping one raises current HP too)
+        # (recorded: a Legendary 1-star ring +22, the table's value; a Rare one +20). Equipped from an
+        # encounter it raises current HP too; from a battle reward it didn't (recorded 52 stayed 52).
+        gear_hp = sum(round(self.acc_hp.get(int(e.get("star_grade") or 1), 0)
+                            * (0.9 if self.eq_rarity.get(e.get("res_id")) == "RARITY_RARE" else 1))
+                      for e in state.get("chaos_equipments") or [] if isinstance(e, dict) and e.get("slot_type") == 3)
+        if state.get("chaos_max") and gear_hp != int(state.get("chaos_gear_hp") or 0):
+            diff = gear_hp - int(state.get("chaos_gear_hp") or 0)
+            state["chaos_max"] = max(1, state["chaos_max"] + diff)
+            if key != "spot_reward/select":
+                state["chaos_hp"] = max(1, state["chaos_hp"] + max(diff, 0))
+        state["chaos_gear_hp"] = gear_hp
         hp, top = state["chaos_hp"], state.get("chaos_max") or state["chaos_hp"]
         hp = min(hp, top)   # a mental break lowers max HP below the current HP
 
@@ -479,7 +512,7 @@ class ChaosRun:
                     a.update(old_hp=before, hp=hp, max_hp=top, value=hp - before)
             if not (exact and same_run):
                 state["chaos_rec"] = None
-        elif key == "encounter/select_option" and not exact:   # recorded: its HP change comes later
+        elif key == "encounter/select_option":   # the option's own HP effects, from get_options
             for x in self._option(state, (params.get("info") or {}).get("select_id")):
                 v = int(x.get("value") or 0)
                 if x.get("type") == "MAX_HP_PCT":
@@ -487,7 +520,7 @@ class ChaosRun:
                     top = state["chaos_max"] = top + grow
                     hp = hp + max(grow, 0)
                 elif x.get("type") == "HP_PCT":
-                    hp = max(1, min(top, hp + round(hp * v / 100)))
+                    hp = max(1, min(top, hp + round(top * v / 100)))   # % of max HP (recorded 402 -> 360 of 420)
             state["chaos_rec"] = None
         elif exact and same_run and recorded is not None and prev_rec is not None and recorded != prev_rec:
             hp = max(1, min(top, hp + recorded - prev_rec))   # e.g. a reward that heals

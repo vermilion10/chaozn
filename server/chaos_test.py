@@ -136,9 +136,11 @@ def offline() -> dict:
     run.apply("encounter/get_options", {}, opts, state)
     sel = {"res": "ok", "result": {"ingame_currency": 401}}
     run.apply("encounter/select_option", {"info": {"select_id": "x_s3"}}, sel, state, exact=False, same_run=False)
-    checks["borrowed credit option: 84 + 100 = 184"] = sel["result"]["ingame_currency"] == 184 == state["chaos_credits"]
+    pay = {"res": "ok", "result": {"ingame_currency": 401}}
+    run.apply("encounter/play_reward", {}, pay, state, exact=False, same_run=False)
+    checks["borrowed credit option: 84 + 100 = 184, paid after play_reward"] =         sel["result"]["ingame_currency"] == 84 == pay["result"]["ingame_currency"] and state["chaos_credits"] == 184
     run.apply("encounter/select_option", {"info": {"select_id": "x_s1"}}, {"res": "ok"}, state, exact=False, same_run=False)
-    checks["borrowed HP option: 290 - 10% = 261"] = state["chaos_hp"] == 261
+    checks["borrowed HP option: 290 - 10% of max 333 = 257"] = state["chaos_hp"] == 257
     if wrong:
         print("  first differences:", wrong[:5])
     checks.update(equipment_run())
@@ -161,7 +163,12 @@ def equipment_run() -> dict:
             wrong.append((n, key, mc[0]["ingame_currency"], rc[0]["ingame_currency"]))
         if isinstance(reply.get("equipments"), list) and mine["equipments"] != reply["equipments"]:
             wrong.append((n, key, "equipments"))
-    checks[f"equipment run: credits and equipment match at every step ({len(steps)} replies)"] = not wrong
+        info = ChaosRun._player_info(reply)
+        if key == "battle/battle_start":
+            info = reply["snapshot"]["cache"]["battle_stage_wt"]["player"]["status"]["info"]
+        if info.get("S_HP") and (info["S_HP"], info.get("S_CURRENT_HP")) != (state.get("chaos_max"), state.get("chaos_hp")):
+            wrong.append((n, key, "hp", (state.get("chaos_hp"), state.get("chaos_max")), (info.get("S_CURRENT_HP"), info["S_HP"])))
+    checks[f"equipment run: credits, equipment, HP and max HP match at every step ({len(steps)} replies)"] = not wrong
     if wrong:
         print("  equipment run differences:", wrong[:5])
     idx = lambda k, f=lambda p: True: next(i for i, (kk, p, r) in enumerate(steps) if kk == k and f(p))
