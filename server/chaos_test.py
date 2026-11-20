@@ -280,6 +280,10 @@ def encounter_engine(steps) -> dict:
     checks["other option: -40 credits, then an Epiphany pick, then the encounter ends"] =         flow[0][2] == ["INGAME_CURRENCY"] and flow[1][1] == 2 and flow[1][3] == ["reward"]         and flow[2][2] == ["COMBATANT_SPARK_SELECT"] and flow[-2][1] == 3 and flow[-1][1] == 5
     if not all(checks.values()):
         print("  flow:", flow)
+    pick = {"res": "ok", "actions": [{"id": 1, "type": "EQUIPMENT_GET", "done": True}]}   # another pick's reply
+    run.apply("nonbattle/select", {"slot_id": 3}, pick, state, exact=False, same_run=False)
+    got = [(c["char_id"], c["res_id"][:7]) for a in pick["actions"] for c in a.get("result_cards") or []]
+    checks[f"Epiphany: the combatants are offered ({len(state.get('chaos_chars') or [])}), Tressa (3) gets a card {got}"] =         len(state.get("chaos_chars") or []) == 3 and got == [(3, "c_1009_")]         and pick["actions"][0]["type"] == "COMBATANT_SPARK"
     # the same choice recorded in another run (its reply names this option) but not in the followed run
     state = {}
     for key, params, reply in steps[:g + 1]:

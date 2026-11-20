@@ -457,8 +457,12 @@ class ChaosRun:
         self._effects(key, params, reply, state)
         self._card_copy(key, params, reply, state)
         self._latent(key, params, reply, state)
+        chars = reply.get("chars")
+        if isinstance(chars, list) and chars and all(isinstance(c, dict) and "res_id" in c and "status" in c for c in chars):
+            state["chaos_chars"] = copy.deepcopy(chars)   # the team, for picks like a combatant's Epiphany
         if key.startswith("encounter/") or key == "stage/enter_spot":
             self.enc.apply(key, params, reply, state, self)
+        self.enc.spark_pick(key, params, reply, state)
         self._gear(key, params, reply, state, exact)
         self.credits(key, params, reply, state, exact, same_run)
         recorded = self.recorded_hp(key, reply)

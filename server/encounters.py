@@ -29,6 +29,7 @@ Options whose script leads into another encounter, a battle or a story scene kee
 import copy
 import json
 import random
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -60,6 +61,12 @@ class Encounters:
         self.relics = [r for r in _rows("relic@relic.json") if r.get("relic_category") == "EQUIPMENT"]
         self.rarity = {r["id"]: r.get("rarity") for r in self.relics}
         self.params = {r["id"]: r for r in _rows("stage_parameter*@stage_parameter.json")}
+        # a combatant's Epiphany gives one of its unique cards: combatant res id -> [c_<res>_uniN]
+        self.uniques = {}
+        for r in _rows("card(*)@card.json"):
+            m = re.fullmatch(r"c_(\d+)_uni\d+", str(r.get("id")))
+            if m:
+                self.uniques.setdefault(int(m.group(1)), []).append(r["id"])
         self.rng = random.Random()
 
     # ---- data --------------------------------------------------------------------------------
@@ -152,6 +159,34 @@ class Encounters:
             else:
                 state["chaos_enc"] = None
 
+    def spark_card(self, char, state):
+        """A new unique card for a combatant (a `chars` entry), added to the run's cards."""
+        pool = self.uniques.get(int(char.get("res_id") or 0)) or []
+        if not pool:
+            return None
+        have = {c.get("res_id") for c in (state.get("chaos_cards") or {}).values() if isinstance(c, dict)}
+        res = self.rng.choice([c for c in pool if c not in have] or pool)
+        card = {"id": self._id(state), "res_id": res, "char_id": char.get("id")}
+        state.setdefault("chaos_cards", {})[str(card["id"])] = card
+        return card
+
+    def spark_pick(self, key, params, reply, state):
+        """The combatant picked for an Epiphany (nonbattle/select {slot_id}) gets a new unique card."""
+        if key == "encounter/play_reward" or key == "spot_reward/get":
+            for a in ((reply.get("result") or {}) if isinstance(reply.get("result"), dict) else reply).get("actions") or []:
+                if isinstance(a, dict) and a.get("type") == "COMBATANT_SPARK_SELECT" and not a.get("done"):
+                    state["chaos_spark_pick"] = a.get("enc_reward_resid") or "spark"
+            return
+        if key != "nonbattle/select" or not state.get("chaos_spark_pick") or params.get("slot_id") is None                 or params.get("select_resids"):
+            return
+        rid = state.pop("chaos_spark_pick")
+        char = next((c for c in state.get("chaos_chars") or [] if isinstance(c, dict) and c.get("id") == params["slot_id"]), None)
+        card = self.spark_card(char, state) if char else None
+        if not card:
+            return
+        reply["actions"] = [{"id": self._id(state), "type": "COMBATANT_SPARK", "done": True, "result_msg": "",
+                             "result_cards": [card], "enc_reward_resid": rid}]
+
     def _id(self, state):
         state["chaos_act_id"] = n = int(state.get("chaos_act_id") or 80000) + 1
         return n
@@ -180,15 +215,13 @@ class Encounters:
                                                           "eq": [res], "discard": discard})
             return dict(base, type="SELECT_EQUIPMENT_GET", done=False, select_equipment_resids=[res], recommend=[0],
                         show_cant_spark_popup=[], discard_currency=discard)
-        if kind == "COMBATANT_SPARK_SELECT":
-            return dict(base, type="COMBATANT_SPARK_SELECT", done=False)
+        if kind == "COMBATANT_SPARK_SELECT":   # the player picks a combatant from `chars`
+            state["chaos_spark_pick"] = rid
+            return dict(base, type="COMBATANT_SPARK_SELECT", done=False, chars=copy.deepcopy(state.get("chaos_chars") or []))
         if kind == "COMBATANT_SPARK_RANDOM":
-            cards = [c for c in (state.get("chaos_cards") or {}).values() if isinstance(c, dict) and c.get("char_id")]
-            if not cards:
-                return None
-            c = self.rng.choice(cards)
-            return dict(base, type="COMBATANT_SPARK", result_cards=[{"id": self._id(state), "res_id": c.get("res_id"),
-                                                                    "char_id": c.get("char_id")}])
+            chars = [c for c in state.get("chaos_chars") or [] if isinstance(c, dict) and c.get("id")]
+            card = self.spark_card(self.rng.choice(chars), state) if chars else None
+            return dict(base, type="COMBATANT_SPARK", result_cards=[card]) if card else None
         if kind == "STAGE_PARAMETER_ADD":
             pid = (_list(x.get("link_res_ids")) or [None])[0] if isinstance(x.get("link_res_ids"), str) \
                 else ((x.get("link_res_ids") or [None])[0])
