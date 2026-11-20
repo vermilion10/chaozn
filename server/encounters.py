@@ -180,6 +180,10 @@ class Encounters:
         if key != "nonbattle/select" or not state.get("chaos_spark_pick") or params.get("slot_id") is None                 or params.get("select_resids"):
             return
         rid = state.pop("chaos_spark_pick")
+        if any(isinstance(a, dict) and a.get("type") == "COMBATANT_SPARK"
+               and any(c.get("char_id") == params["slot_id"] for c in a.get("result_cards") or [])
+               for a in reply.get("actions") or []):
+            return   # recorded for this combatant
         char = next((c for c in state.get("chaos_chars") or [] if isinstance(c, dict) and c.get("id") == params["slot_id"]), None)
         card = self.spark_card(char, state) if char else None
         if not card:

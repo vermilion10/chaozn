@@ -163,12 +163,14 @@ def equipment_run() -> dict:
             wrong.append((n, key, mc[0]["ingame_currency"], rc[0]["ingame_currency"]))
         if isinstance(reply.get("equipments"), list) and mine["equipments"] != reply["equipments"]:
             wrong.append((n, key, "equipments"))
+        if isinstance(reply.get("cards"), list) and mine["cards"] != reply["cards"]:
+            wrong.append((n, key, "cards"))
         info = ChaosRun._player_info(reply)
         if key == "battle/battle_start":
             info = reply["snapshot"]["cache"]["battle_stage_wt"]["player"]["status"]["info"]
         if info.get("S_HP") and (info["S_HP"], info.get("S_CURRENT_HP")) != (state.get("chaos_max"), state.get("chaos_hp")):
             wrong.append((n, key, "hp", (state.get("chaos_hp"), state.get("chaos_max")), (info.get("S_CURRENT_HP"), info["S_HP"])))
-    checks[f"equipment run: credits, equipment, HP and max HP match at every step ({len(steps)} replies)"] = not wrong
+    checks[f"equipment run: credits, equipment, deck, HP and max HP match at every step ({len(steps)} replies)"] = not wrong
     if wrong:
         print("  equipment run differences:", wrong[:5])
     idx = lambda k, f=lambda p: True: next(i for i, (kk, p, r) in enumerate(steps) if kk == k and f(p))
@@ -306,6 +308,10 @@ def encounter_engine(steps) -> dict:
     run.apply("nonbattle/select", {"select_ids": [2]}, tressa, state, exact=False, same_run=False)
     got = {(c["id"], c["res_id"], c["r_spark"]["res_id"]) for a in tressa["actions"] for c in a["result_cards"]}
     checks[f"Latent Epiphany: candidate 2 upgrades the offered card {got}"] = got == {(100, "c_1010_uni2", "rsp2_c_1010_uni2")}
+    later = copy.deepcopy(next(x for k, p, x in steps[r + 2:] if k == "spot_reward/get"))
+    run.apply("spot_reward/get", {}, later, state, same_run=True)
+    kept = next((c.get("r_spark", {}).get("res_id") for c in later["cards"] if c["id"] == 100), None)
+    checks[f"Latent Epiphany upgrade stays in the deck at the next reward ({kept}), with the run's equipment"] =         kept == "rsp2_c_1010_uni2" and later.get("equipments") == state.get("chaos_equipments")
     # an equipment option offers an item from its pool
     res = run.enc.roll_equipment("dbid_equ_pub_r_l")
     checks[f"equipment pool rolls a Rare/Legendary item ({res})"] =         run.enc.rarity.get(res) in ("RARITY_RARE", "RARITY_LEGEND")

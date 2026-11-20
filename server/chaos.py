@@ -324,6 +324,33 @@ class ChaosRun:
             a["result_cards"] = [copy.deepcopy(card)]
         reply["actions"] = acts
 
+    def _deck(self, key, reply, state):
+        """
+        The run's deck as replies list it: the recording's deck (it also changes inside battles, which
+        are not simulated here), with every card this run gained or changed through its own choices
+        on top (an action's result_cards: CARD_GET, CARD_COPY, an Epiphany's COMBATANT_SPARK, a Latent
+        Epiphany's CARD_R_SPARK). After a battle the reward list also carries the run's equipment: the
+        battle's own list is the recording's.
+        """
+        own = state.setdefault("chaos_own_cards", {})
+        res = reply.get("result") if isinstance(reply.get("result"), dict) else {}
+        for a in (reply.get("actions") or []) + (res.get("actions") or []):
+            for c in (a.get("result_cards") or []) if isinstance(a, dict) else []:
+                if isinstance(c, dict) and "id" in c and c.get("res_id"):
+                    own[str(c["id"])] = {**own.get(str(c["id"]), {}), **copy.deepcopy(c)}
+        listed = reply.get("cards")
+        if isinstance(listed, list) and own:
+            ids = {str(c.get("id")) for c in listed if isinstance(c, dict)}
+            reply["cards"] = [{**c, **copy.deepcopy(own[str(c.get("id"))])} if isinstance(c, dict) and str(c.get("id")) in own
+                              else c for c in listed] + [copy.deepcopy(c) for k, c in sorted(own.items(), key=lambda x: int(x[0]))
+                                                        if k not in ids]
+        cards = state.setdefault("chaos_cards", {})
+        for c in reply.get("cards") or []:
+            if isinstance(c, dict) and "id" in c:
+                cards[str(c["id"])] = c
+        if key == "spot_reward/get" and state.get("chaos_equipments") is not None:
+            reply["equipments"] = copy.deepcopy(state["chaos_equipments"])
+
     def _new_eq(self, state, template, char, res):
         e = copy.deepcopy(template) if isinstance(template, dict) else {"active": True, "star_grade": 1}
         state["chaos_eq_id"] = n = int(state.get("chaos_eq_id") or 90000) + 1
@@ -447,7 +474,7 @@ class ChaosRun:
             state.update(chaos_hp=None, chaos_rec=None, chaos_regist=None, chaos_discard={}, chaos_coins={},
                          chaos_options=[], chaos_credits=None,
                          chaos_eq={}, chaos_eq_offer={}, chaos_cost=0, chaos_rewards={},
-                         chaos_pending=[], chaos_resolved=[], chaos_equipments=None, chaos_cards={})
+                         chaos_pending=[], chaos_resolved=[], chaos_equipments=None, chaos_cards={}, chaos_own_cards={})
         if key == "stage/enter_spot":   # not followed by a recording: the spot is played as itself
             sid = (params.get("info") or {}).get("spot_id")
             cur = state.get("chaos_cur")
@@ -463,6 +490,7 @@ class ChaosRun:
         if key.startswith("encounter/") or key == "stage/enter_spot":
             self.enc.apply(key, params, reply, state, self)
         self.enc.spark_pick(key, params, reply, state)
+        self._deck(key, reply, state)
         self._gear(key, params, reply, state, exact)
         self.credits(key, params, reply, state, exact, same_run)
         recorded = self.recorded_hp(key, reply)
