@@ -137,7 +137,7 @@ class ReplayStore:
         self.by_key_shape = {}     # (key, param names) -> reply
         self.by_key_params = {}    # (key, plain params) -> reply
         # recorded Chaos runs (enter to clear_stage): a run in play follows the recording it entered with
-        self.run_exact = {}        # (run, key, signature) -> reply
+        self.run_exact = {}        # (run, key, signature) -> replies in recorded order (an encounter repeats requests)
         self.run_spots = {}        # run -> {spot id: (type, floor)} of the spots the recording entered
         self.enter_run = {}        # id(enter reply) -> run
         self.session = None
@@ -198,7 +198,7 @@ class ReplayStore:
                             continue
                         req, rrun = req[:2], req[2]
                         if rrun:
-                            self.run_exact[(rrun, req[0], req[1])] = reply
+                            self.run_exact.setdefault((rrun, req[0], req[1]), []).append(reply)
                             if req[0] == "chaos/enter_embody_chaos_stage":
                                 self.enter_run[id(reply)] = rrun
                             si = reply.get("spot_info")
@@ -294,9 +294,14 @@ class ReplayStore:
                     if i and i not in seed[category]:
                         seed[category].append(i)
 
-    def lookup(self, key: str, sig: str, run=None):
+    def lookup(self, key: str, sig: str, run=None, seen=None):
         if run and (run, key, sig) in self.run_exact:   # the recorded run this Chaos run follows
-            return "exact", self.run_exact[(run, key, sig)]
+            replies = self.run_exact[(run, key, sig)]
+            n = 0
+            if seen is not None:   # the same request again at the same spot: the next recorded reply
+                n = seen.get(key + sig, 0)
+                seen[key + sig] = n + 1
+            return "exact", replies[min(n, len(replies) - 1)]
         if (key, sig) in self.exact:
             return "exact", self.exact[(key, sig)]
         mode, own = stage_mode(sig), plain(sig)
@@ -490,7 +495,9 @@ class Server:
             alias = self.chaos.spot_alias(real, state, self.store.run_spots.get(run) or {})
             msg = dict(msg, params=dict(msg["params"], info=dict(msg["params"].get("info") or {}, spot_id=alias)))
         update_context(key, msg.get("params") or {}, state)
-        tier, stored = self.store.lookup(key, signature(key, msg, state), run)
+        if key == "chaos/enter_embody_chaos_stage" or key == "stage/enter_spot":
+            state["run_seen"] = {}   # replies repeated at a spot are served in recorded order, per spot visit
+        tier, stored = self.store.lookup(key, signature(key, msg, state), run, state.setdefault("run_seen", {}))
         if key == "chaos/enter_embody_chaos_stage":
             state["chaos_run"] = self.store.enter_run.get(id(stored))
         reply = copy.deepcopy(stored)

@@ -423,12 +423,16 @@ class ChaosRun:
         # (a mental break cuts it by a third, equipment raises it). Replies from another recorded run
         # had another team and equipment.
         if key == "chaos/enter_embody_chaos_stage" and "S_HP" in info:
-            state["chaos_max"] = info["S_HP"]
+            state["chaos_max"] = state["chaos_rec_max"] = info["S_HP"]
             state["chaos_base"] = info.get("S_HP_INIT") or info["S_HP"]
         else:
             cur_max = self.recorded_max(key, reply)
             if cur_max and exact and same_run:
-                state["chaos_max"] = cur_max
+                # the recording's change (a mental break, its equipment), on top of the run's own
+                # changes (an option raising max HP): a recorded value alone would undo those
+                prev = state.get("chaos_rec_max")
+                state["chaos_max"] = cur_max if prev is None or not state.get("chaos_max") else                     max(1, state["chaos_max"] + cur_max - prev)
+                state["chaos_rec_max"] = cur_max
         if state.get("chaos_hp") is None:   # a new run, or a run continued after a server restart
             if "S_CURRENT_HP" in info:
                 state["chaos_hp"] = info["S_CURRENT_HP"]
@@ -515,6 +519,10 @@ class ChaosRun:
             for k in ("S_HP", "S_HP_REGIST", "S_CURRENT_HP"):
                 if k in info:
                     info[k] = 1
+        for block in wt.get("action_blocks") or []:   # the HP bars: monsters_hp {unit id: [current, max]}
+            for a in (block or {}).get("actions") or []:
+                if isinstance(a, dict) and isinstance(a.get("monsters_hp"), dict):
+                    a["monsters_hp"] = {u: [1, 1] for u in a["monsters_hp"]}
 
     @classmethod
     def _show(cls, node, hp, maxes):

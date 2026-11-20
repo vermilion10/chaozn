@@ -231,7 +231,14 @@ def equipment_run() -> dict:
     cache = boss["snapshot"]["cache"]
     hp, was = cache["battle_init_wt"]["init_curhp"], [m["status"]["info"]["S_CURRENT_HP"] for m in cache["battle_wt"]["monsters"]]
     ChaosRun.quick_battle(boss)
-    checks[f"quick battle: enemies {was} -> 1 HP, later enemies 1% stats, team HP {hp} kept"] =         all(m["status"]["info"]["S_CURRENT_HP"] == m["status"]["info"]["S_HP"] == 1 for m in cache["battle_wt"]["monsters"])         and cache["battle_init_wt"]["monster_stat_pct"] == 1 and cache["battle_init_wt"]["init_curhp"] == hp
+    checks[f"quick battle: enemies {was} -> 1 HP, later enemies 1% stats, team HP {hp} kept"] =         all(m["status"]["info"]["S_CURRENT_HP"] == m["status"]["info"]["S_HP"] == 1 for m in cache["battle_wt"]["monsters"])         and cache["battle_init_wt"]["monster_stat_pct"] == 1 and cache["battle_init_wt"]["init_curhp"] == hp         and all(v == [1, 1] for b in cache["battle_wt"]["action_blocks"] for x in b.get("actions") or []
+                for v in (x.get("monsters_hp") or {}).values())
+    # an option raised the run's max HP to 483; a later battle recorded at 420 (no change there) keeps it
+    end = copy.deepcopy(next(r for k, p, r in steps if k == "battle/battle_end"))
+    rec = end["battle_info"]["char"]["status"]["info"]["S_HP"]
+    state = {"chaos_hp": 400, "chaos_max": 483, "chaos_rec_max": rec, "chaos_base": 400}
+    run.apply("battle/battle_end", {}, end, state)
+    checks[f"max HP 483 from an option stays after a battle recorded at {rec}"] = state["chaos_max"] == 483
     return checks
 
 
