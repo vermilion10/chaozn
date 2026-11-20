@@ -168,6 +168,78 @@ class ChaosRun:
         elif key in ("nonbattle/select", "spot_reward/select") and own and reply.get("res") == "ok" and                 (params.get("slot_id") is not None or key == "spot_reward/select"):
             reply["equipments"] = copy.deepcopy(own)
 
+    # ---- the run's map ---------------------------------------------------------------------------
+    # Every Chaos map is generated per run; replies carry the whole map (spot_list) with the spots
+    # cleared on the recorded path. The run follows the recording it entered with; a spot that
+    # recording never entered is played as one it did enter, of the same type and nearest floor.
+    NEAR = {"SPOT_TYPE_ELITE": ["SPOT_TYPE_BATTLE"], "SPOT_TYPE_BATTLE": ["SPOT_TYPE_ELITE"],
+            "SPOT_TYPE_SUPPLY": ["SPOT_TYPE_UNKNOWN"], "SPOT_TYPE_UNKNOWN": ["SPOT_TYPE_SUPPLY"]}
+
+    def spot_alias(self, real, state, recorded):
+        """The recorded spot that answers for the run's spot `real` (recorded: {spot: (type, floor)})."""
+        spots = {s.get("id"): s for s in state.get("chaos_map") or [] if isinstance(s, dict)}
+        visited = state.setdefault("chaos_visited", [])
+        cur = state.get("chaos_cur")
+        if cur is not None and cur != real and cur not in visited:
+            visited.append(cur)
+        state["chaos_cur"] = real
+        aliases = state.setdefault("chaos_alias", {})
+        if real in recorded or real not in spots or not recorded:
+            alias = real
+        else:
+            kind, floor = spots[real].get("type"), int(spots[real].get("floor") or 0)
+            used = set(aliases.values())
+            alias = real
+            for kinds in ([kind], self.NEAR.get(kind, []), None):
+                cands = [sid for sid, (t, f) in recorded.items()
+                         if (t in kinds if kinds is not None else t != "SPOT_TYPE_BOSS")]
+                if cands:
+                    alias = min(cands, key=lambda sid: (sid in used, abs(int(recorded[sid][1] or 0) - floor)))
+                    break
+        aliases[str(real)] = alias
+        return alias
+
+    @classmethod
+    def _maps(cls, node):
+        if isinstance(node, dict):
+            if isinstance(node.get("spot_list"), list):
+                yield node
+            for k, v in node.items():
+                if k != "spot_list":
+                    yield from cls._maps(v)
+        elif isinstance(node, list):
+            for x in node:
+                yield from cls._maps(x)
+
+    def show_map(self, key, reply, state):
+        """Every map in a reply shows the run's map, with the spots this run cleared."""
+        if key == "chaos/enter_embody_chaos_stage":
+            stage = (reply.get("stage_info") or {}).get("stage") or {}
+            state.update(chaos_map=copy.deepcopy(stage.get("spot_list") or []), chaos_cur=stage.get("playing_spot_id"),
+                         chaos_visited=[], chaos_alias={})
+            return
+        base = state.get("chaos_map")
+        if not base:
+            return
+        real = state.get("chaos_cur")
+        alias = (state.get("chaos_alias") or {}).get(str(real), real)
+        visited = set(state.get("chaos_visited") or [])
+        floors = {s.get("id"): s.get("floor") for s in base if isinstance(s, dict)}
+        for node in self._maps(reply):
+            done = {s.get("id"): s.get("clear") for s in node["spot_list"] if isinstance(s, dict)}
+            spots = copy.deepcopy(base)
+            for s in spots:
+                s["clear"] = 1 if s.get("id") in visited else (done.get(alias) or 0) if s.get("id") == real else 0
+            node["spot_list"] = spots
+            for k in ("last_spot_id", "playing_spot_id"):
+                if k in node and real is not None:
+                    node[k] = real
+        si = reply.get("spot_info")
+        if isinstance(si, dict) and si.get("spot_id") == alias and real is not None:
+            si["spot_id"] = real
+            if real in floors:
+                si["floor"] = floors[real]
+
     @staticmethod
     def _effects(key, params, reply, state):
         """
@@ -192,6 +264,29 @@ class ChaosRun:
                 done.append(hit["tag"])
                 if key == "nonbattle/discard":
                     state["chaos_nb_discard"] = hit["discard"]
+
+    @staticmethod
+    def _card_copy(key, params, reply, state):
+        """A card copy answered with another copy's reply copies the card the player picked."""
+        cards = state.setdefault("chaos_cards", {})
+        for c in reply.get("cards") or []:
+            if isinstance(c, dict) and "id" in c:
+                cards[str(c["id"])] = c
+        if key != "nonbattle/select" or len(params.get("select_ids") or []) != 1:
+            return
+        picked = cards.get(str(params["select_ids"][0]))
+        acts = [a for a in reply.get("actions") or [] if isinstance(a, dict) and a.get("type") == "CARD_COPY"]
+        if not picked or not acts:
+            return
+        for a in acts:
+            out = []
+            for c in a.get("result_cards") or []:
+                if isinstance(c, dict) and c.get("res_id") != picked.get("res_id"):
+                    new = {k: v for k, v in c.items() if k in ("id", "add_talents")}
+                    new.update({k: copy.deepcopy(v) for k, v in picked.items() if k != "id"})
+                    c = new
+                out.append(c)
+            a["result_cards"] = out
 
     def _new_eq(self, state, template, char, res):
         e = copy.deepcopy(template) if isinstance(template, dict) else {"active": True, "star_grade": 1}
@@ -308,8 +403,15 @@ class ChaosRun:
             state.update(chaos_hp=None, chaos_rec=None, chaos_regist=None, chaos_discard={}, chaos_coins={},
                          chaos_options=[], chaos_credits=None,
                          chaos_eq={}, chaos_eq_offer={}, chaos_cost=0, chaos_rewards={},
-                         chaos_pending=[], chaos_resolved=[], chaos_equipments=None)
+                         chaos_pending=[], chaos_resolved=[], chaos_equipments=None, chaos_cards={})
+        if key == "stage/enter_spot":   # not followed by a recording: the spot is played as itself
+            sid = (params.get("info") or {}).get("spot_id")
+            cur = state.get("chaos_cur")
+            if sid is not None and sid != cur and sid != (state.get("chaos_alias") or {}).get(str(cur)):
+                self.spot_alias(sid, state, {})
+        self.show_map(key, reply, state)
         self._effects(key, params, reply, state)
+        self._card_copy(key, params, reply, state)
         self._gear(key, params, reply, state, exact)
         self.credits(key, params, reply, state, exact, same_run)
         recorded = self.recorded_hp(key, reply)

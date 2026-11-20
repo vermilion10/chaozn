@@ -136,6 +136,10 @@ class ReplayStore:
         self.by_mode_shape = {}    # (key, stage mode, param names) -> reply, e.g. an equipment pick (slot_id)
         self.by_key_shape = {}     # (key, param names) -> reply
         self.by_key_params = {}    # (key, plain params) -> reply
+        # recorded Chaos runs (enter to clear_stage): a run in play follows the recording it entered with
+        self.run_exact = {}        # (run, key, signature) -> reply
+        self.run_spots = {}        # run -> {spot id: (type, floor)} of the spots the recording entered
+        self.enter_run = {}        # id(enter reply) -> run
         self.session = None
         self.seed = {"episodes": [], "tutorials": [], "unlocks": []}
         self.partner_seed = {}
@@ -161,8 +165,9 @@ class ReplayStore:
             self.files += 1
 
     def _load_file(self, path: Path):
-        pending = {}   # (flow, qid) -> (key, signature)
-        ctx = {}       # flow -> battle context
+        pending = {}   # (flow, qid) -> (key, signature, chaos run)
+        ctx = {}       # battle context (shared by reconnects)
+        run, runs = None, 0   # the Chaos run being recorded (any connection: the client reconnects mid-run)
         with open(path, encoding="utf-8") as fh:
             for line in fh:
                 ev = json.loads(line)
@@ -175,9 +180,12 @@ class ReplayStore:
                         if not isinstance(msg, dict) or "qid" not in msg:
                             continue
                         key = command_key(msg)
-                        fctx = ctx.setdefault(flow, {})
+                        fctx = ctx   # one game client: a reconnect continues where the last connection was
                         update_context(key, msg.get("params") or {}, fctx)
-                        pending[(flow, msg["qid"])] = (key, signature(key, msg, fctx))
+                        if key == "chaos/enter_embody_chaos_stage":
+                            runs += 1
+                            run = f"{path.parent.name}#{runs}"
+                        pending[(flow, msg["qid"])] = (key, signature(key, msg, fctx), run)
                 else:
                     for reply in items:
                         if not isinstance(reply, dict):
@@ -188,6 +196,16 @@ class ReplayStore:
                         req = pending.pop((flow, reply.get("qid")), None)
                         if req is None:
                             continue
+                        req, rrun = req[:2], req[2]
+                        if rrun:
+                            self.run_exact[(rrun, req[0], req[1])] = reply
+                            if req[0] == "chaos/enter_embody_chaos_stage":
+                                self.enter_run[id(reply)] = rrun
+                            si = reply.get("spot_info")
+                            if req[0] == "stage/enter_spot" and isinstance(si, dict) and "spot_id" in si:
+                                self.run_spots.setdefault(rrun, {})[si["spot_id"]] = (si.get("spot_type"), si.get("floor"))
+                            if req[0] == "stage/clear_stage" and rrun == run:
+                                run = None
                         self.exact[req] = reply
                         self.by_key[req[0]] = reply
                         self.by_key_params[(req[0], plain(req[1]))] = reply
@@ -276,7 +294,9 @@ class ReplayStore:
                     if i and i not in seed[category]:
                         seed[category].append(i)
 
-    def lookup(self, key: str, sig: str):
+    def lookup(self, key: str, sig: str, run=None):
+        if run and (run, key, sig) in self.run_exact:   # the recorded run this Chaos run follows
+            return "exact", self.run_exact[(run, key, sig)]
         if (key, sig) in self.exact:
             return "exact", self.exact[(key, sig)]
         mode, own = stage_mode(sig), plain(sig)
@@ -459,9 +479,20 @@ class Server:
 
     def answer(self, msg: dict, state: dict) -> dict:
         key = command_key(msg)
+        asked = msg.get("params") or {}
+        run = state.get("chaos_run") if str(state.get("stage") or "").startswith("chaos:") else None
+        if key == "chaos/enter_embody_chaos_stage":
+            run = None   # a new run: the newest recorded entry decides which recording it follows
+        if key == "stage/enter_spot" and run:
+            # a spot the followed recording never entered is played as a recorded spot of the same type
+            real = (msg["params"].get("info") or {}).get("spot_id")
+            alias = self.chaos.spot_alias(real, state, self.store.run_spots.get(run) or {})
+            msg = dict(msg, params=dict(msg["params"], info=dict(msg["params"].get("info") or {}, spot_id=alias)))
         update_context(key, msg.get("params") or {}, state)
-        tier, reply = self.store.lookup(key, signature(key, msg, state))
-        reply = copy.deepcopy(reply)
+        tier, stored = self.store.lookup(key, signature(key, msg, state), run)
+        if key == "chaos/enter_embody_chaos_stage":
+            state["chaos_run"] = self.store.enter_run.get(id(stored))
+        reply = copy.deepcopy(stored)
         reply["qid"] = msg.get("qid")
         self.apply_state(key, msg.get("params") or {}, reply, state, tier)
         now = time.time()
@@ -472,7 +503,7 @@ class Server:
         mark = {"exact": " ", "mode": "=", "key": "~", "missing": "!"}[tier]
         print(f"[srv] {mark} {key:<52} qid={msg.get('qid')}" + ("  (no capture: bare ok)" if tier == "missing" else ""))
         self._log(conn=state["id"], qid=msg.get("qid"), key=key, tier=tier,
-                  params={k: v for k, v in (msg.get("params") or {}).items() if k not in VOLATILE_PARAMS})
+                  params={k: v for k, v in asked.items() if k not in VOLATILE_PARAMS})
         return reply
 
     def apply_state(self, key: str, params: dict, reply: dict, state: dict, tier: str):

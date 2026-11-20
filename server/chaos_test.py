@@ -217,6 +217,15 @@ def equipment_run() -> dict:
     run.apply("nonbattle/select", steps[pick][1], owen, state)   # recorded exactly, in another run
     who = sorted((x["char_id"], x["res_id"]) for x in owen["equipments"])
     checks[f"made choices aren't offered again; an exact reply keeps the run's equipment {who}"] =         steps[f][2]["actions"] and again["actions"] == [] and (2, "eq_pub_026") in who and (1, "eq_pub_026") in who
+    # a card copy of Owen's card (id 101, c_1050_uni1) answered with the copy recorded for Tressa's card
+    c = idx("nonbattle/select", lambda p: p.get("select_ids") == [77])
+    state = {}
+    for key, params, reply in steps[:c]:
+        run.apply(key, params, copy.deepcopy(reply), state, same_run=key in STAGE_CONTEXT)
+    rep = copy.deepcopy(steps[c][2])
+    run.apply("nonbattle/select", {"select_ids": [101]}, rep, state, exact=False, same_run=False)
+    got = {(x["res_id"], x["char_id"]) for a in rep["actions"] if a.get("type") == "CARD_COPY" for x in a["result_cards"]}
+    checks["card copy from another copy's reply copies the picked card (c_1050_uni1 of combatant 1)"] =         got == {("c_1050_uni1", 1)}
     return checks
 
 
