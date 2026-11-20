@@ -30,10 +30,10 @@ Tools for studying the game's PC client (STOVE build) as groundwork for a privat
 
 ```powershell
 cd E:\czn-ps-works\data
-..\tools\ripper-cli\build\Release\ChaosZeroNightmareRipper-CLI.exe -p "E:\chaos-zero\Games\ChaosZeroNightmare\bin\appdata\cznlive\gameres\manifest.ssra" -o E:\czn-ps-works\data -f db -f text/en
+..\tools\ripper-cli\build\Release\ChaosZeroNightmareRipper-CLI.exe -p "E:\chaos-zero\Games\ChaosZeroNightmare\bin\appdata\cznlive\gameres\manifest.ssra" -o E:\czn-ps-works\data -f db -f text/en -f enact
 ```
 
-Other useful folders: `face/character`, `tp_skill`, `card_illustration`, `item/relics`. Check `czn_ripper.log` for per-file errors.
+`enact` holds the encounter scripts; the server uses them to play Chaos encounter choices that no capture recorded. Other useful folders: `face/character`, `tp_skill`, `card_illustration`, `item/relics`. Check `czn_ripper.log` for per-file errors.
 
 To list every file in the pack:
 

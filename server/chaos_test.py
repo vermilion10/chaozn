@@ -246,6 +246,43 @@ def equipment_run() -> dict:
     state = {"chaos_hp": 400, "chaos_max": 483, "chaos_rec_max": rec, "chaos_base": 400}
     run.apply("battle/battle_end", {}, end, state)
     checks[f"max HP 483 from an option stays after a battle recorded at {rec}"] = state["chaos_max"] == 483
+    checks.update(encounter_engine(steps))
+    return checks
+
+
+def encounter_engine(steps) -> dict:
+    """An option the recording didn't choose, answered with the replies of the one it did."""
+    import copy
+    from chaos import ChaosRun
+    from replay_server import STAGE_CONTEXT
+    checks, run = {}, ChaosRun()
+    if not run.enc.scripts:
+        return {"encounter scripts extracted to data/enact": False}
+    g = next(i for i, (k, p, r) in enumerate(steps) if k == "encounter/get_options"
+             and any(o["id"] == "uk_300_s02_07_s1" for o in r["result"].get("options") or []))
+    state = {}
+    for key, params, reply in steps[:g + 1]:
+        run.apply(key, params, copy.deepcopy(reply), state, same_run=key in STAGE_CONTEXT)
+    before = state["chaos_credits"]
+    rec = {k: copy.deepcopy(r) for k, p, r in steps[g + 1:g + 12] if k.startswith("encounter/")}
+    sel = copy.deepcopy(rec["encounter/select_option"])
+    run.apply("encounter/select_option", {"info": {"select_id": "uk_300_s02_07_s1"}}, sel, state, exact=False, same_run=False)
+    info = sel["result"]["info"]
+    first = [a["type"] for a in info["actions"]]
+    flow = []
+    for key in ("encounter/play_reward", "encounter/continue", "encounter/play_reward", "encounter/continue",
+                "encounter/continue", "encounter/select_end"):
+        r = copy.deepcopy(rec.get(key) or {"res": "ok", "result": {}})
+        run.apply(key, {}, r, state, exact=False, same_run=True)
+        flow.append((key.split("/")[1], r["result"].get("step"), [a["type"] for a in r["result"].get("actions") or []],
+                     [a["type"] for a in r["result"].get("info", {}).get("actions") or []][-1:]))
+    checks[f"other option: script of s1 ({len(first)} steps, ends at reward), credits {before} - 40"] =         info["option_eff_id"] == "uk_300_s02_07_s1_o" and first[-1] == "reward" and state["chaos_credits"] == before - 40
+    checks["other option: -40 credits, then an Epiphany pick, then the encounter ends"] =         flow[0][2] == ["INGAME_CURRENCY"] and flow[1][1] == 2 and flow[1][3] == ["reward"]         and flow[2][2] == ["COMBATANT_SPARK_SELECT"] and flow[-2][1] == 3 and flow[-1][1] == 5
+    if not all(checks.values()):
+        print("  flow:", flow)
+    # an equipment option offers an item from its pool
+    res = run.enc.roll_equipment("dbid_equ_pub_r_l")
+    checks[f"equipment pool rolls a Rare/Legendary item ({res})"] =         run.enc.rarity.get(res) in ("RARITY_RARE", "RARITY_LEGEND")
     return checks
 
 

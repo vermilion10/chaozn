@@ -19,6 +19,8 @@ import copy
 import json
 from pathlib import Path
 
+from encounters import Encounters
+
 DB = Path(__file__).resolve().parent.parent / "data" / "db"
 SLOT_OF = {"EQUIP_WEAPON": 1, "EQUIP_ARMOR": 2, "EQUIP_ACC": 3}   # relic_type -> slot_type
 
@@ -35,6 +37,7 @@ def _list(v):
 
 class ChaosRun:
     def __init__(self):
+        self.enc = Encounters()   # encounter options played from the game's scripts and reward tables
         # health an accessory adds, by star grade (only accessories add health)
         self.acc_hp = {int(r["id"]): int(r["s_hp"]) for r in _rows("equip_stat_define@equip_stat_define.json")
                        if str(r.get("id")).isdigit()}
@@ -378,9 +381,12 @@ class ChaosRun:
         done = {}   # the same action can be listed twice (in actions and in the encounter history)
         for act in self._currency_actions(reply):
             aid = act.get("id", id(act))
+            own = act.pop("_own", False)   # built for this run's choice (encounters.py)
             if aid not in done:
                 change = int(act.get("value") or 0) - int(act.get("from_value") or 0)
-                if state.get("chaos_option_borrowed"):
+                if own:
+                    state["chaos_option_gain"] = 0   # paid by this action
+                elif state.get("chaos_option_borrowed"):
                     change = 0   # another option's effect
                 done[aid] = (credits, max(0, credits + change))
                 credits = done[aid][1]
@@ -421,6 +427,8 @@ class ChaosRun:
         self.show_map(key, reply, state)
         self._effects(key, params, reply, state)
         self._card_copy(key, params, reply, state)
+        if key.startswith("encounter/") or key == "stage/enter_spot":
+            self.enc.apply(key, params, reply, state, self)
         self._gear(key, params, reply, state, exact)
         self.credits(key, params, reply, state, exact, same_run)
         recorded = self.recorded_hp(key, reply)
