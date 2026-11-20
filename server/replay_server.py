@@ -468,6 +468,7 @@ class Server:
         self.supporter_swap = SupporterSwap([c["reply"] for c in self.snapshots.captured])
         self.gacha = Gacha(self.account)
         self.chaos = ChaosRun()
+        self.quick_battles = False   # --quick-battles: Chaos enemies at 1 HP
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self.log = open(LOG_DIR / f"server-{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a", encoding="utf-8")
         self.conn_id = 0
@@ -700,6 +701,8 @@ class Server:
         if str(state.get("stage") or "").startswith("chaos:") and reply.get("res") != "error":
             self.chaos.apply(key, params, reply, state, exact=tier == "exact",
                              same_run=key in STAGE_CONTEXT)   # the run's HP pool
+            if key == "battle/battle_start" and self.quick_battles:
+                ChaosRun.quick_battle(reply)
         for category, ids in progress_events(key, params, reply, state.get("node")):
             self.progress.add(category, ids)
         # Free-pull counters ride along in reset_resp; show the account's, never the recorded ones.
@@ -896,6 +899,8 @@ async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=13701)
+    ap.add_argument("--quick-battles", action="store_true",
+                    help="Chaos enemies start at 1 HP, later ones at 1%% stats (run HP still changes as recorded)")
     args = ap.parse_args()
 
     store = ReplayStore()
@@ -906,6 +911,9 @@ async def main():
         print("[srv] warning: no 'session' greeting found in captures")
 
     server = Server(store)
+    server.quick_battles = args.quick_battles
+    if args.quick_battles:
+        print("[srv] quick battles: Chaos enemies start at 1 HP; later enemies at 1% stats")
     source = STATE_FILE if STATE_FILE.exists() else "captures"
     eps = server.progress["episodes"]
     print(f"[srv] progress (from {source}): {len(eps)} episodes, last {eps[-1] if eps else '-'}; "

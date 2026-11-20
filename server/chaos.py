@@ -491,6 +491,31 @@ class ChaosRun:
         self._show(reply, hp, {"S_HP": top, "S_HP_INIT": state.get("chaos_base") or top,
                                "S_HP_REGIST": state.get("chaos_regist")})
 
+    @staticmethod
+    def quick_battle(reply):
+        """
+        Opt-in quick battles: the enemies start at 1 HP (one hit ends the fight), and enemies that
+        appear later (summons, waves) get 1% of their stats.
+        """
+        cache = (reply.get("snapshot") or {}).get("cache") or {}
+        wt, st = cache.get("battle_wt") or {}, cache.get("battle_stage_wt") or {}
+        init = cache.get("battle_init_wt") or {}
+        if "monster_stat_pct" in init:
+            init["monster_stat_pct"] = 1
+        step = wt.get("battle_step_mode")
+        if isinstance(step, dict):
+            for k in ("battle_ids", "pss"):
+                if isinstance(step.get(k), list):
+                    step[k] = step[k][:1]
+            step["cur"] = 0
+        if isinstance(st.get("step_mode_stage"), dict):
+            st["step_mode_stage"]["stage_count"] = 1
+        for m in wt.get("monsters") or []:
+            info = ((m or {}).get("status") or {}).get("info") or {}
+            for k in ("S_HP", "S_HP_REGIST", "S_CURRENT_HP"):
+                if k in info:
+                    info[k] = 1
+
     @classmethod
     def _show(cls, node, hp, maxes):
         """Every `player` record (not the 'without this item' copies kept by equipment) shows the run HP."""

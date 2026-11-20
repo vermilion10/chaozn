@@ -10,7 +10,11 @@
 
     The server's TLS certificate is signed by the mitmproxy CA, which must be trusted for the
     current user. start-capture.ps1 sets that up; stop-capture.ps1 removes it.
+.PARAMETER QuickBattles
+    Chaos enemies start at 1 HP (later ones at 1% stats), so one hit ends each fight. The run's
+    HP still changes as in the recorded battle.
 #>
+param([switch]$QuickBattles)
 $ErrorActionPreference = 'Stop'
 $Root      = Split-Path -Parent $PSScriptRoot
 $Python    = Join-Path $Root '.venv\Scripts\python.exe'
@@ -41,7 +45,9 @@ ipconfig /flushdns | Out-Null
 Write-Host "Game hosts now point at this PC. Start the game from STOVE. Ctrl+C here to stop."
 Write-Host ""
 try {
-    & $Python -I $Server
+    $serverArgs = @()
+    if ($QuickBattles) { $serverArgs += '--quick-battles' }
+    & $Python -I $Server @serverArgs
 }
 finally {
     Remove-HostsBlock $HostsFile $Marker

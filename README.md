@@ -110,6 +110,12 @@ cd E:\czn-ps-works\server
 
 Then start the game from STOVE. Ctrl+C stops the server and removes the hosts redirect.
 
+To get through Chaos runs faster, start the server with `-QuickBattles`. Chaos enemies then start at 1 HP, and enemies that appear later have 1% of their stats, so one hit ends each fight. The run's HP still changes as in the recorded battle. Leave it off when testing how battles play.
+
+```powershell
+.\start-server.ps1 -QuickBattles
+```
+
 **Testing without the game** (no admin needed):
 
 ```powershell

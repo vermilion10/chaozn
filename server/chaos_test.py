@@ -226,6 +226,12 @@ def equipment_run() -> dict:
     run.apply("nonbattle/select", {"select_ids": [101]}, rep, state, exact=False, same_run=False)
     got = {(x["res_id"], x["char_id"]) for a in rep["actions"] if a.get("type") == "CARD_COPY" for x in a["result_cards"]}
     checks["card copy from another copy's reply copies the picked card (c_1050_uni1 of combatant 1)"] =         got == {("c_1050_uni1", 1)}
+    # quick battles: the boss starts at 1 HP, later enemies at 1% stats, the team's HP is kept
+    boss = copy.deepcopy([r for k, p, r in steps if k == "battle/battle_start"][-1])
+    cache = boss["snapshot"]["cache"]
+    hp, was = cache["battle_init_wt"]["init_curhp"], [m["status"]["info"]["S_CURRENT_HP"] for m in cache["battle_wt"]["monsters"]]
+    ChaosRun.quick_battle(boss)
+    checks[f"quick battle: enemies {was} -> 1 HP, later enemies 1% stats, team HP {hp} kept"] =         all(m["status"]["info"]["S_CURRENT_HP"] == m["status"]["info"]["S_HP"] == 1 for m in cache["battle_wt"]["monsters"])         and cache["battle_init_wt"]["monster_stat_pct"] == 1 and cache["battle_init_wt"]["init_curhp"] == hp
     return checks
 
 
