@@ -295,6 +295,35 @@ class ChaosRun:
                 out.append(c)
             a["result_cards"] = out
 
+    @staticmethod
+    def _latent(key, params, reply, state):
+        """
+        Latent Epiphany (a battle reward): resolve_sparks offers a card (card_id) and candidate upgrades
+        (r_spark_candis); the pick (nonbattle/select select_ids [n]) is the candidate's index, answered
+        with CARD_R_SPARK {result_cards: [that card with r_spark = candidate n]}.
+        """
+        if key == "spot_reward/resolve_sparks":
+            act = next((a for a in reply.get("actions") or [] if isinstance(a, dict) and a.get("type") == "SELECT_CARD_R_SPARK"), None)
+            state["chaos_rspark"] = {"card": act.get("card_id"), "candis": act.get("r_spark_candis") or [],
+                                     "id": act.get("id")} if act else None
+            return
+        offer = state.get("chaos_rspark")
+        if key != "nonbattle/select" or not offer or len(params.get("select_ids") or []) != 1:
+            return
+        state["chaos_rspark"] = None
+        n = params["select_ids"][0]
+        if not isinstance(n, int) or not 0 <= n < len(offer["candis"]):
+            return
+        card = dict((state.get("chaos_cards") or {}).get(str(offer["card"])) or {"id": offer["card"]})
+        card.update(id=offer["card"], r_spark=copy.deepcopy(offer["candis"][n]))
+        card.pop("r_spark_candis", None)
+        acts = [a for a in reply.get("actions") or [] if isinstance(a, dict) and a.get("type") == "CARD_R_SPARK"]
+        if not acts:
+            acts = [{"id": (offer.get("id") or 0) + 1, "type": "CARD_R_SPARK", "done": True, "result_msg": ""}]
+        for a in acts:
+            a["result_cards"] = [copy.deepcopy(card)]
+        reply["actions"] = acts
+
     def _new_eq(self, state, template, char, res):
         e = copy.deepcopy(template) if isinstance(template, dict) else {"active": True, "star_grade": 1}
         state["chaos_eq_id"] = n = int(state.get("chaos_eq_id") or 90000) + 1
@@ -427,6 +456,7 @@ class ChaosRun:
         self.show_map(key, reply, state)
         self._effects(key, params, reply, state)
         self._card_copy(key, params, reply, state)
+        self._latent(key, params, reply, state)
         if key.startswith("encounter/") or key == "stage/enter_spot":
             self.enc.apply(key, params, reply, state, self)
         self._gear(key, params, reply, state, exact)

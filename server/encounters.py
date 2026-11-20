@@ -112,8 +112,8 @@ class Encounters:
                 return
             eff = opt.get("option_eff_id") or f"{sid}_o"
             info = res.get("info") if isinstance(res.get("info"), dict) else None
-            if info is not None and info.get("option_eff_id") == eff:
-                return   # recorded for this option: its flow fits
+            if info is not None and info.get("option_eff_id") == eff and state.get("from_run", True):
+                return   # the followed recording chose this option here: its next steps fit
             built = self.script(eff)
             if not built:
                 return

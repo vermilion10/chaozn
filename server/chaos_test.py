@@ -280,6 +280,28 @@ def encounter_engine(steps) -> dict:
     checks["other option: -40 credits, then an Epiphany pick, then the encounter ends"] =         flow[0][2] == ["INGAME_CURRENCY"] and flow[1][1] == 2 and flow[1][3] == ["reward"]         and flow[2][2] == ["COMBATANT_SPARK_SELECT"] and flow[-2][1] == 3 and flow[-1][1] == 5
     if not all(checks.values()):
         print("  flow:", flow)
+    # the same choice recorded in another run (its reply names this option) but not in the followed run
+    state = {}
+    for key, params, reply in steps[:g + 1]:
+        run.apply(key, params, copy.deepcopy(reply), state, same_run=key in STAGE_CONTEXT)
+    before = state["chaos_credits"]
+    other = copy.deepcopy(rec["encounter/select_option"])
+    other["result"]["info"]["option_eff_id"] = "uk_300_s02_07_s1_o"
+    state["from_run"] = False
+    run.apply("encounter/select_option", {"info": {"select_id": "uk_300_s02_07_s1"}}, other, state, same_run=False)
+    pay = copy.deepcopy(rec["encounter/play_reward"])
+    run.apply("encounter/play_reward", {}, pay, state, same_run=True)
+    checks[f"choice recorded only in another run: still -40 ({before} -> {state['chaos_credits']})"] =         state["chaos_credits"] == before - 40 and [a["type"] for a in pay["result"]["actions"]] == ["INGAME_CURRENCY"]
+    # Latent Epiphany: Magna's card offered, candidate 2 picked; the reply recorded for Tressa's card
+    r = next(i for i, (k, p, x) in enumerate(steps) if k == "spot_reward/resolve_sparks"
+             and any(a.get("card_id") == 100 for a in x.get("actions") or []))
+    state = {}
+    for key, params, reply in steps[:r + 1]:
+        run.apply(key, params, copy.deepcopy(reply), state, same_run=key in STAGE_CONTEXT)
+    tressa = copy.deepcopy(next(x for k, p, x in steps if k == "nonbattle/select" and p.get("select_ids") == [2]))
+    run.apply("nonbattle/select", {"select_ids": [2]}, tressa, state, exact=False, same_run=False)
+    got = {(c["id"], c["res_id"], c["r_spark"]["res_id"]) for a in tressa["actions"] for c in a["result_cards"]}
+    checks[f"Latent Epiphany: candidate 2 upgrades the offered card {got}"] = got == {(100, "c_1010_uni2", "rsp2_c_1010_uni2")}
     # an equipment option offers an item from its pool
     res = run.enc.roll_equipment("dbid_equ_pub_r_l")
     checks[f"equipment pool rolls a Rare/Legendary item ({res})"] =         run.enc.rarity.get(res) in ("RARITY_RARE", "RARITY_LEGEND")

@@ -140,6 +140,7 @@ class ReplayStore:
         self.run_exact = {}        # (run, key, signature) -> replies in recorded order (an encounter repeats requests)
         self.run_spots = {}        # run -> {spot id: (type, floor)} of the spots the recording entered
         self.enter_run = {}        # id(enter reply) -> run
+        self.last_run_hit = False  # the last lookup came from the followed recorded run
         self.session = None
         self.seed = {"episodes": [], "tutorials": [], "unlocks": []}
         self.partner_seed = {}
@@ -295,7 +296,8 @@ class ReplayStore:
                         seed[category].append(i)
 
     def lookup(self, key: str, sig: str, run=None, seen=None):
-        if run and (run, key, sig) in self.run_exact:   # the recorded run this Chaos run follows
+        self.last_run_hit = bool(run and (run, key, sig) in self.run_exact)
+        if self.last_run_hit:   # the recorded run this Chaos run follows
             replies = self.run_exact[(run, key, sig)]
             n = 0
             if seen is not None:   # the same request again at the same spot: the next recorded reply
@@ -498,6 +500,7 @@ class Server:
         if key == "chaos/enter_embody_chaos_stage" or key == "stage/enter_spot":
             state["run_seen"] = {}   # replies repeated at a spot are served in recorded order, per spot visit
         tier, stored = self.store.lookup(key, signature(key, msg, state), run, state.setdefault("run_seen", {}))
+        state["from_run"] = self.store.last_run_hit   # recorded in the followed run, at this spot
         if key == "chaos/enter_embody_chaos_stage":
             state["chaos_run"] = self.store.enter_run.get(id(stored))
         reply = copy.deepcopy(stored)
