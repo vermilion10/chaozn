@@ -160,12 +160,38 @@ class ChaosRun:
                 self._wear(state, got)
         own = state.get("chaos_equipments")
         if isinstance(reply.get("equipments"), list):
-            if exact and key != "nonbattle/select" and key != "spot_reward/select":
+            # even a reply recorded for this exact request lists the recorded run's equipment
+            if own is None:
                 state["chaos_equipments"] = copy.deepcopy(reply["equipments"])
-            elif own is not None:
+            else:
                 reply["equipments"] = copy.deepcopy(own)
         elif key in ("nonbattle/select", "spot_reward/select") and own and reply.get("res") == "ok" and                 (params.get("slot_id") is not None or key == "spot_reward/select"):
             reply["equipments"] = copy.deepcopy(own)
+
+    @staticmethod
+    def _effects(key, params, reply, state):
+        """
+        Choices waiting on the map (e.g. the entrance's equipment pick). A get_nonebattle_effects reply
+        recorded in another run can still list a choice this run already made: it is left out, or
+        the client offers it again after every reward.
+        """
+        def tag(a):
+            return f"{a.get('id')}:{a.get('type')}:{','.join(map(str, a.get('select_equipment_resids') or []))}"
+        done = state.setdefault("chaos_resolved", [])
+        if key == "stage/get_nonebattle_effects" and isinstance(reply.get("actions"), list):
+            reply["actions"] = [a for a in reply["actions"] if not (isinstance(a, dict) and tag(a) in done)]
+            state["chaos_pending"] = [{"tag": tag(a), "eq": list(a.get("select_equipment_resids") or []),
+                                       "discard": int(a.get("discard_currency") or 0)}
+                                      for a in reply["actions"] if isinstance(a, dict) and a.get("done") is False]
+        elif key in ("nonbattle/select", "nonbattle/skip", "nonbattle/discard"):
+            pending = state.get("chaos_pending") or []
+            picked = set(params.get("select_resids") or [])
+            hit = next((p for p in pending if key != "nonbattle/select" or picked & set(p["eq"])), None)
+            if hit:
+                pending.remove(hit)
+                done.append(hit["tag"])
+                if key == "nonbattle/discard":
+                    state["chaos_nb_discard"] = hit["discard"]
 
     def _new_eq(self, state, template, char, res):
         e = copy.deepcopy(template) if isinstance(template, dict) else {"active": True, "star_grade": 1}
@@ -216,6 +242,11 @@ class ChaosRun:
         elif key == "spot_reward/discard" and reply.get("res") == "ok":
             gain = (state.get("chaos_discard") or {}).pop(str(params.get("index")), 0)
             if not slots:   # not recorded: the live reply carries the credits after the discard
+                reply["ingame_currency"] = 0
+                slots = [reply]
+        elif key == "nonbattle/discard":   # a waiting equipment pick turned into credits (not recorded live)
+            gain = state.pop("chaos_nb_discard", 0)
+            if not slots:
                 reply["ingame_currency"] = 0
                 slots = [reply]
         elif key == "encounter/select_option" and exact:
@@ -276,7 +307,9 @@ class ChaosRun:
         if key == "chaos/enter_embody_chaos_stage":
             state.update(chaos_hp=None, chaos_rec=None, chaos_regist=None, chaos_discard={}, chaos_coins={},
                          chaos_options=[], chaos_credits=None,
-                         chaos_eq={}, chaos_eq_offer={}, chaos_cost=0, chaos_rewards={})
+                         chaos_eq={}, chaos_eq_offer={}, chaos_cost=0, chaos_rewards={},
+                         chaos_pending=[], chaos_resolved=[], chaos_equipments=None)
+        self._effects(key, params, reply, state)
         self._gear(key, params, reply, state, exact)
         self.credits(key, params, reply, state, exact, same_run)
         recorded = self.recorded_hp(key, reply)

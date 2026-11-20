@@ -203,6 +203,20 @@ def equipment_run() -> dict:
     run.apply("spot_reward/select", dict(steps[g][1], char_index=3), rep, state, exact=False, same_run=False)
     eq = rep["reward"]["equipment"]
     checks[f"reward pick for combatant 3 from combatant 2's reply: {eq['res_id']} on 3"] =         eq["char_id"] == 3 and any(x["char_id"] == 3 and x["res_id"] == eq["res_id"] for x in rep["equipments"])
+    # the entrance ring given to Magna (2), answered with the reply recorded for Owen (1); later map
+    # replies borrowed from that run must not offer it again or take it off Magna
+    f = idx("stage/get_nonebattle_effects")
+    pick = idx("nonbattle/select", lambda p: p.get("slot_id") is not None)
+    state = {}
+    for n, (key, params, reply) in enumerate(steps[:pick + 1]):
+        p2 = dict(params, slot_id=2) if n == pick else params
+        run.apply(key, p2, copy.deepcopy(reply), state, exact=n != pick, same_run=key in STAGE_CONTEXT)
+    again = copy.deepcopy(steps[f][2])
+    run.apply("stage/get_nonebattle_effects", {}, again, state, exact=False, same_run=False)
+    owen = copy.deepcopy(steps[pick][2])
+    run.apply("nonbattle/select", steps[pick][1], owen, state)   # recorded exactly, in another run
+    who = sorted((x["char_id"], x["res_id"]) for x in owen["equipments"])
+    checks[f"made choices aren't offered again; an exact reply keeps the run's equipment {who}"] =         steps[f][2]["actions"] and again["actions"] == [] and (2, "eq_pub_026") in who and (1, "eq_pub_026") in who
     return checks
 
 

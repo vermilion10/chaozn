@@ -134,6 +134,7 @@ class ReplayStore:
         # same, but also matching the request's own params (e.g. a clear vs a retreat)
         self.by_mode_params = {}   # (key, stage mode, plain params) -> reply
         self.by_mode_shape = {}    # (key, stage mode, param names) -> reply, e.g. an equipment pick (slot_id)
+        self.by_key_shape = {}     # (key, param names) -> reply
         self.by_key_params = {}    # (key, plain params) -> reply
         self.session = None
         self.seed = {"episodes": [], "tutorials": [], "unlocks": []}
@@ -190,6 +191,7 @@ class ReplayStore:
                         self.exact[req] = reply
                         self.by_key[req[0]] = reply
                         self.by_key_params[(req[0], plain(req[1]))] = reply
+                        self.by_key_shape[(req[0], shape(req[1]))] = reply
                         mode = stage_mode(req[1])
                         if mode:
                             self.by_mode[(req[0], mode)] = reply
@@ -286,6 +288,8 @@ class ReplayStore:
             return "mode", self.by_mode[(key, mode)]
         if (key, own) in self.by_key_params:
             return "key", self.by_key_params[(key, own)]
+        if (key, shape(sig)) in self.by_key_shape:   # same kind of request (same param names)
+            return "key", self.by_key_shape[(key, shape(sig))]
         if key in self.by_key:
             return "key", self.by_key[key]
         return "missing", {"res": "ok"}
