@@ -572,6 +572,8 @@ class ChaosRun:
                 bi["init_curhp"] = hp
                 hp = max(1, min(top, hp + change))
                 ci["S_CURRENT_HP"] = hp
+            if "S_HP" in ci:
+                ci["S_HP"] = top
                 if not (exact and same_run):
                     state["chaos_rec"] = None   # the recorded loss was this battle's; don't count it again
         elif key == "safety_spot/select" and params.get("ability_id") in self.heal_pct:
@@ -583,6 +585,7 @@ class ChaosRun:
             if not (exact and same_run):
                 state["chaos_rec"] = None
         elif key == "encounter/select_option":   # the option's own HP effects, from get_options
+            state["chaos_opt_max"] = top
             for x in self._option(state, (params.get("info") or {}).get("select_id")):
                 v = int(x.get("value") or 0)
                 if x.get("type") == "MAX_HP_PCT":
@@ -594,6 +597,12 @@ class ChaosRun:
             state["chaos_rec"] = None
         elif exact and same_run and recorded is not None and prev_rec is not None and recorded != prev_rec:
             hp = max(1, min(top, hp + recorded - prev_rec))   # e.g. a reward that heals
+        res = reply.get("result") if isinstance(reply.get("result"), dict) else {}
+        for a in (reply.get("actions") or []) + (res.get("actions") or []):
+            if isinstance(a, dict) and a.get("type") in ("MAX_HP_UP", "DAMAGE") and "hp" in a:
+                a.update(hp=hp, max_hp=top)
+                if "prev_max_hp" in a:
+                    a["prev_max_hp"] = state.get("chaos_opt_max") or top
         state["chaos_hp"] = hp
         self._show(reply, hp, {"S_HP": top, "S_HP_INIT": state.get("chaos_base") or top,
                                "S_HP_REGIST": state.get("chaos_regist")})

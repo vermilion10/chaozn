@@ -116,6 +116,14 @@ To get through Chaos runs faster, start the server with `-QuickBattles`. Chaos e
 .\start-server.ps1 -QuickBattles
 ```
 
+`server/chaos_play.py` plays whole Chaos runs against the server without the game. It enters a run, takes random paths, choices, rewards and picks, and checks every reply: HP and max HP stay consistent and within range, credits change by the amounts of the rewards and options, picked equipment and cards go to the picked combatant and stay in the run, and the map shows the cleared spots. Each run takes about two seconds and writes nothing to `server/state`.
+
+```powershell
+.venv\Scripts\python.exe -I server\chaos_play.py --runs 20
+```
+
+`--seed` picks other runs, `--trace` prints every request with HP and credits, and `--log <folder>` saves each run's requests. Battles still use the recorded equipment and deck; the report counts them on a `known:` line, and `--strict` lists each one.
+
 **Testing without the game** (no admin needed):
 
 ```powershell
