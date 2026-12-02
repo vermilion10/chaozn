@@ -78,20 +78,35 @@ def equipment_views(key, reply):
 
 
 def deck_views(key, reply):
+    from collections import Counter
     views = []
     if isinstance(reply.get("cards"), list):
-        views.append(("cards", {str(c.get("id")): c.get("res_id") for c in reply["cards"] if isinstance(c, dict)}))
+        views.append(("cards", Counter((c.get("res_id"), c.get("char_id")) for c in reply["cards"] if isinstance(c, dict))))
     if key == "battle/battle_start":
         w = ((reply.get("snapshot") or {}).get("cache") or {}).get("battle_wt") or {}
-        cm = {str(k): (v or {}).get("res_id") for k, v in (w.get("cardMap") or {}).items()}
-        views.append(("battle cardMap", cm))
-        views.append(("battle deck", {str(i): cm.get(str(i)) for i in (w.get("deck_info") or {}).get("all") or []}))
+        cm = w.get("cardMap") or {}
+        views.append(("battle cardMap", Counter((v.get("res_id"), v.get("char_id")) for v in cm.values())))
+        views.append(("battle deck", Counter((cm[str(i)].get("res_id"), cm[str(i)].get("char_id"))
+                                             for i in (w.get("deck_info") or {}).get("all") or [] if str(i) in cm)))
     return views
 
 
+def missing_cards(own, seen, battle, rb=None):
+    from collections import Counter
+    from chaos_battle import battle_res
+
+    def res(c):
+        if not battle:
+            return c["res_id"]
+        r = battle_res(c)
+        return r if rb is None or rb.can_show(r) else c["res_id"]
+    want = Counter((res(c), c.get("char_id")) for c in own.values())
+    return dict(want - seen)
+
+
 class Player:
-    def __init__(self, server, rng, trace=False, strict=False):
-        self.server, self.rng, self.trace, self.strict = server, rng, trace, strict
+    def __init__(self, server, rng, trace=False):
+        self.server, self.rng, self.trace = server, rng, trace
         self.state = server.play_state
         self.state["id"] = 1
         self.qid = 0
@@ -100,7 +115,7 @@ class Player:
         self.step = 0
         self.problems = []
         self.battles = 0
-        self.battle_gaps = {"equipment": 0, "cards": 0}
+        self.gaps = {"equipment": set(), "upgrades": set()}
         self.notes = []
         self.log = []
         self.hp = self.max = self.credits = None
@@ -179,7 +194,7 @@ class Player:
                     self.gain_equipment(key, e)
             for c in a.get("result_cards") or []:
                 if isinstance(c, dict) and c.get("res_id"):
-                    self.own_cards[str(c["id"])] = c["res_id"]
+                    self.own_cards[str(c["id"])] = {**self.own_cards.get(str(c["id"]), {}), **c}
         if key == "spot_reward/select":
             e = (reply.get("reward") or {}).get("equipment")
             if isinstance(e, dict):
@@ -188,25 +203,24 @@ class Player:
                 self.gain_equipment(key, e)
         want = {(c, s, r) for (c, s), r in self.equipment.items()}
         if key == "battle/battle_start":
+            from chaos_battle import integrity
+            bad = [x for x in integrity(reply) if not (x.startswith("skill ") and " trigger " in x)]
+            if bad:
+                self.problem(key, f"battle data inconsistent: {bad[:5]}")
+            from chaos_battle import battle_res
             self.battles += 1
-            views = dict(equipment_views(key, reply))
-            if any(want - views[n] for n in ("battle equipments", "battle relicMap")):
-                self.battle_gaps["equipment"] += 1
-            decks = dict(deck_views(key, reply))
-            if any(any(decks[n].get(i) != r for i, r in self.own_cards.items()) for n in ("battle cardMap", "battle deck")):
-                self.battle_gaps["cards"] += 1
+            self.gaps["upgrades"] |= {battle_res(c) for c in self.own_cards.values()
+                                      if not self.server.run_battle.can_show(battle_res(c))}
+            rmap = (((reply.get("snapshot") or {}).get("cache") or {}).get("battle_wt") or {}).get("relicMap") or {}
+            self.gaps["equipment"] |= {v.get("res_id") for v in rmap.values() if not v.get("cs_ids")}
         for name, seen in equipment_views(key, reply):
-            if name.startswith("battle ") and not self.strict:
-                continue
             if want - seen:
                 self.problem(key, f"{name} lacks the run's {sorted(want - seen, key=str)}")
             extra = seen - want if name == "equipments" else set()
             if extra:
                 self.problem(key, f"{name} shows equipment the run doesn't have {sorted(extra, key=str)}")
         for name, seen in deck_views(key, reply):
-            if name.startswith("battle ") and not self.strict:
-                continue
-            lost = {i: r for i, r in self.own_cards.items() if seen.get(i) != r}
+            lost = missing_cards(self.own_cards, seen, name.startswith("battle "), self.server.run_battle)
             if lost:
                 self.problem(key, f"{name} lacks the run's cards {lost}")
         for node in ChaosRun._maps(reply):
@@ -457,14 +471,12 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--trace", action="store_true", help="print every request with HP and credits")
     ap.add_argument("--log", help="write each run's request log to this folder")
-    ap.add_argument("--strict", action="store_true",
-                    help="also fail on battles showing the recording's equipment and deck (not built from the run yet)")
     args = ap.parse_args()
     server = make_server()
     total = 0
     for n in range(args.runs):
         seed = args.seed + n
-        player = Player(server, random.Random(seed), args.trace, args.strict)
+        player = Player(server, random.Random(seed), args.trace)
         path = player.play()
         total += len(player.problems)
         print(f"run {n + 1} (seed {seed}): {len(player.log)} requests, HP {player.hp}/{player.max}, "
@@ -472,9 +484,10 @@ def main():
         print("  path: " + " ".join(path))
         for p in player.problems:
             print("  FAIL " + p)
-        if not args.strict and any(player.battle_gaps.values()):
-            print(f"  known: of {player.battles} battles, {player.battle_gaps['equipment']} lack the run's equipment and "
-                  f"{player.battle_gaps['cards']} lack the run's gained cards (battles use the recording's; --strict lists them)")
+        if player.gaps["upgrades"]:
+            print(f"  known: upgraded cards shown as before the upgrade (not buildable): {sorted(player.gaps['upgrades'])}")
+        if player.gaps["equipment"]:
+            print(f"  known: equipment in battle without its effect (no recorded battle has it): {sorted(player.gaps['equipment'])}")
         for x in player.notes:
             print("  note " + x)
         if args.log:

@@ -33,6 +33,7 @@ from snapshots import PlayerStats, SnapshotBuilder, SupporterSwap  # noqa: E402
 from team import TeamSwap  # noqa: E402
 import mail  # noqa: E402
 from chaos import ChaosRun  # noqa: E402
+from chaos_battle import RunBattle  # noqa: E402
 from gacha import Gacha  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,6 +139,7 @@ class ReplayStore:
         self.by_key_params = {}    # (key, plain params) -> reply
         # recorded Chaos runs (enter to clear_stage): a run in play follows the recording it entered with
         self.run_exact = {}        # (run, key, signature) -> replies in recorded order (an encounter repeats requests)
+        self.run_spot_exact = {}   # (run, map spot, key, signature) -> the same, recorded at that spot
         self.run_spots = {}        # run -> {spot id: (type, floor)} of the spots the recording entered
         self.enter_run = {}        # id(enter reply) -> run
         self.last_run_hit = False  # the last lookup came from the followed recorded run
@@ -186,7 +188,7 @@ class ReplayStore:
                         if key == "chaos/enter_embody_chaos_stage":
                             runs += 1
                             run = f"{path.parent.name}#{runs}"
-                        pending[(flow, msg["qid"])] = (key, signature(key, msg, fctx), run)
+                        pending[(flow, msg["qid"])] = (key, signature(key, msg, fctx), run, fctx.get("spot"))
                 else:
                     for reply in items:
                         if not isinstance(reply, dict):
@@ -197,9 +199,10 @@ class ReplayStore:
                         req = pending.pop((flow, reply.get("qid")), None)
                         if req is None:
                             continue
-                        req, rrun = req[:2], req[2]
+                        req, rrun, rspot = req[:2], req[2], req[3]
                         if rrun:
                             self.run_exact.setdefault((rrun, req[0], req[1]), []).append(reply)
+                            self.run_spot_exact.setdefault((rrun, rspot, req[0], req[1]), []).append(reply)
                             if req[0] == "chaos/enter_embody_chaos_stage":
                                 self.enter_run[id(reply)] = rrun
                             si = reply.get("spot_info")
@@ -295,10 +298,21 @@ class ReplayStore:
                     if i and i not in seed[category]:
                         seed[category].append(i)
 
-    def lookup(self, key: str, sig: str, run=None, seen=None):
-        self.last_run_hit = bool(run and (run, key, sig) in self.run_exact)
-        if self.last_run_hit:   # the recorded run this Chaos run follows
-            replies = self.run_exact[(run, key, sig)]
+    def battle_starts(self) -> list:
+        seen, out = set(), []
+        lists = [[r] for (k, _), r in self.exact.items() if k == "battle/battle_start"]
+        lists += [rs for (_, k, _), rs in self.run_exact.items() if k == "battle/battle_start"]
+        for rs in lists:
+            for r in rs:
+                if id(r) not in seen and isinstance(r.get("snapshot"), dict):
+                    seen.add(id(r))
+                    out.append(r)
+        return out
+
+    def lookup(self, key: str, sig: str, run=None, seen=None, spot=None):
+        self.last_run_hit = bool(run and (run, spot, key, sig) in self.run_spot_exact)
+        if run and (run, key, sig) in self.run_exact:   # the recorded run this Chaos run follows
+            replies = self.run_spot_exact.get((run, spot, key, sig)) or self.run_exact[(run, key, sig)][:1]
             n = 0
             if seen is not None:   # the same request again at the same spot: the next recorded reply
                 n = seen.get(key + sig, 0)
@@ -475,6 +489,7 @@ class Server:
         self.supporter_swap = SupporterSwap([c["reply"] for c in self.snapshots.captured])
         self.gacha = Gacha(self.account)
         self.chaos = ChaosRun()
+        self.run_battle = RunBattle(store.battle_starts())
         self.quick_battles = False   # --quick-battles: Chaos enemies at 1 HP
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self.log = open(LOG_DIR / f"server-{time.strftime('%Y%m%d-%H%M%S')}.jsonl", "a", encoding="utf-8")
@@ -499,7 +514,8 @@ class Server:
         update_context(key, msg.get("params") or {}, state)
         if key == "chaos/enter_embody_chaos_stage" or key == "stage/enter_spot":
             state["run_seen"] = {}   # replies repeated at a spot are served in recorded order, per spot visit
-        tier, stored = self.store.lookup(key, signature(key, msg, state), run, state.setdefault("run_seen", {}))
+        tier, stored = self.store.lookup(key, signature(key, msg, state), run, state.setdefault("run_seen", {}),
+                                         state.get("spot"))
         state["from_run"] = self.store.last_run_hit   # recorded in the followed run, at this spot
         if key == "chaos/enter_embody_chaos_stage":
             state["chaos_run"] = self.store.enter_run.get(id(stored))
@@ -711,6 +727,9 @@ class Server:
         if str(state.get("stage") or "").startswith("chaos:") and reply.get("res") != "error":
             self.chaos.apply(key, params, reply, state, exact=tier == "exact",
                              same_run=key in STAGE_CONTEXT)   # the run's HP pool
+            if key == "battle/battle_start":
+                for note in self.run_battle.apply(reply, state):
+                    print(f"[srv] chaos battle: {note}")
             if key == "battle/battle_start" and self.quick_battles:
                 ChaosRun.quick_battle(reply)
         for category, ids in progress_events(key, params, reply, state.get("node")):

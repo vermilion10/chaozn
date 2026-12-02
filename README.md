@@ -122,7 +122,9 @@ To get through Chaos runs faster, start the server with `-QuickBattles`. Chaos e
 .venv\Scripts\python.exe -I server\chaos_play.py --runs 20
 ```
 
-`--seed` picks other runs, `--trace` prints every request with HP and credits, and `--log <folder>` saves each run's requests. Battles still use the recorded equipment and deck; the report counts them on a `known:` line, and `--strict` lists each one.
+`--seed` picks other runs, `--trace` prints every request with HP and credits, and `--log <folder>` saves each run's requests. Inside battles it also checks that the run's equipment and gained cards are there and that the battle data is consistent. `known:` lines name what a battle can't fully show yet (see below).
+
+Chaos battles carry the run's own equipment and cards. Each item is copied, with its effects, from a recorded battle that has it. An upgraded card that no battle recorded is built from the card tables when its skills use only settings seen in recorded battles. Equipment that no recorded battle has appears in battle without its special effect, and other upgraded cards appear as they were before the upgrade.
 
 **Testing without the game** (no admin needed):
 
